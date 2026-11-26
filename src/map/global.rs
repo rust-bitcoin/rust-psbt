@@ -139,6 +139,7 @@ pub struct Global {
     /// The number of outputs in this PSBT.
     pub output_count: Count,
     /// A map from xpub to the used key fingerprint and derivation path as defined by BIP 32.
+    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
     pub xpubs: BTreeMap<Xpub, KeySource>,
     /// BIP-375: Map from scan public key to ECDH share.
     #[cfg(feature = "silent-payments")]
