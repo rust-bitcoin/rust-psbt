@@ -342,3 +342,33 @@ fn finalize_clears_dangling_fields_on_already_finalized_input() {
     assert_eq!(re_finalized.inputs[0].final_script_witness, Some(witness));
     assert!(re_finalized.inputs[0].sighash_type.is_none());
 }
+
+// Constructor rejects SIGHASH_SINGLE on an input with no matching output at the same index.
+#[test]
+fn new_rejects_sighash_single_missing_output() {
+    let pk = PublicKey::from_slice(&[2u8; 33]).unwrap();
+    let mut input = Input::new(&OutPoint::null());
+    input.witness_utxo = Some(TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2wpkh(&pk.wpubkey_hash().unwrap()),
+    });
+    input.sighash_type = Some(psbt_v2::PsbtSighashType::from(bitcoin::EcdsaSighashType::Single));
+
+    let psbt = Psbt {
+        global: {
+            let mut g = psbt_v2::Global::default();
+            g.input_count = psbt_v2::Count::from(1);
+            g.output_count = psbt_v2::Count::from(0);
+            g
+        },
+        inputs: vec![input],
+        outputs: vec![],
+    };
+
+    match Finalizer::new(psbt.try_resolve().unwrap()) {
+        Err(FinalizeError::SighashSingleMissingOutput { input_index }) => {
+            assert_eq!(input_index, 0);
+        }
+        other => panic!("expected SighashSingleMissingOutput, got {:?}", other),
+    }
+}
