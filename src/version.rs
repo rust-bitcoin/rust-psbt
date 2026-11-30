@@ -12,6 +12,7 @@ use crate::encoding::{PsbtDecode, PsbtEncode};
 /// The PSBT version.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "u32", into = "u32"))]
 pub struct Version(u32);
 
 impl Version {
