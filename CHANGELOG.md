@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## 0.4.0 - Unreleased
+## 0.4.0 - 2026-12-04
 
 The 0.4.0 release is a near-complete rewrite of the crate. The role-based
 v2 API is now the primary interface, the v0 module has been reduced to
@@ -43,12 +43,6 @@ format.
 themselves (synchronous, asynchronous, or embedded) the `PsbtV2Decoder`
 and `PsbtV2Encoder` types implement the `bitcoin_consensus_encoding` sans-I/O
 `Decoder`/`Encoder` interfaces.
-
-### Release Candidates
-
-#### [0.4.0-rc.1] - 2026-11-20
-
-- The initial release candidate for 0.4.0.
 
 ## [0.3.0] - 2026-03-24
 
@@ -94,8 +88,8 @@ testing. Currently we expose the v0 API pretty much as it is in `rust-bitcoin` a
 
 Enjoy!
 
-[Unreleased]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.4.0-rc.1...HEAD
-[0.4.0-rc.1]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.3.0...psbt-v2-0.4.0-rc.1
+[Unreleased]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.4.0...HEAD
+[0.4.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.3.0...psbt-v2-0.4.0
 [0.3.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.2.0...psbt-v2-0.3.0
 [0.2.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.1.1...psbt-v2-0.2.0
 [0.1.1]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.1.0...psbt-v2-0.1.1
