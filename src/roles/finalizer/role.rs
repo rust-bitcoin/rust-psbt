@@ -34,9 +34,28 @@ pub struct Finalizer(ResolvedPsbt);
 impl Finalizer {
     /// Creates a `Finalizer`.
     ///
-    /// A finalizer can only be created if all inputs have a funding UTXO and every signature's
+    /// A finalizer can only be created if the declared input and output counts match the
+    /// number of input and output maps, all inputs have a funding UTXO, and every signature's
     /// sighash type matches the input's required type.
     pub fn new(psbt: ResolvedPsbt) -> Result<Self, FinalizeError> {
+        let declared_inputs = usize::from(psbt.global.input_count);
+        let actual_inputs = psbt.inputs.len();
+        if declared_inputs != actual_inputs {
+            return Err(FinalizeError::InputCountMismatch {
+                declared: declared_inputs,
+                actual: actual_inputs,
+            });
+        }
+
+        let declared_outputs = usize::from(psbt.global.output_count);
+        let actual_outputs = psbt.outputs.len();
+        if declared_outputs != actual_outputs {
+            return Err(FinalizeError::OutputCountMismatch {
+                declared: declared_outputs,
+                actual: actual_outputs,
+            });
+        }
+
         for (input_index, input) in psbt.inputs.iter().enumerate() {
             let _ = input.funding_utxo().map_err(FinalizeError::FundingUtxo)?;
             if let Some((source, got)) = input.sighash_mismatch() {
@@ -497,6 +516,20 @@ pub enum FinalizeError {
         /// The interpreter error returned from `rust-miniscript`.
         error: interpreter::Error,
     },
+    /// The declared input count does not match the number of input maps.
+    InputCountMismatch {
+        /// The value of the `PSBT_GLOBAL_INPUT_COUNT` field.
+        declared: usize,
+        /// The actual number of input maps in the PSBT.
+        actual: usize,
+    },
+    /// The declared output count does not match the number of output maps.
+    OutputCountMismatch {
+        /// The value of the `PSBT_GLOBAL_OUTPUT_COUNT` field.
+        declared: usize,
+        /// The actual number of output maps in the PSBT.
+        actual: usize,
+    },
 }
 
 impl fmt::Display for FinalizeError {
@@ -518,6 +551,14 @@ impl fmt::Display for FinalizeError {
                 write_err!(f, "interpreter constructor failed for input {}", input_index; error),
             Self::InterpreterSatisfaction { input_index, ref error } =>
                 write_err!(f, "interpreter satisfaction failed for input {}", input_index; error),
+            Self::InputCountMismatch { declared, actual } => write!(
+                f,
+                "input count mismatch: global declares {declared} inputs but {actual} input maps are present",
+            ),
+            Self::OutputCountMismatch { declared, actual } => write!(
+                f,
+                "output count mismatch: global declares {declared} outputs but {actual} output maps are present",
+            ),
         }
     }
 }
@@ -534,6 +575,8 @@ impl std::error::Error for FinalizeError {
             Self::Input { input_index: _, ref error } => Some(error),
             Self::InterpreterConstructor { input_index: _, ref error } => Some(error),
             Self::InterpreterSatisfaction { input_index: _, ref error } => Some(error),
+            Self::InputCountMismatch { .. } => None,
+            Self::OutputCountMismatch { .. } => None,
         }
     }
 }

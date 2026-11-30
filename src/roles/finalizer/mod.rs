@@ -181,6 +181,58 @@ mod tests {
         assert!(alloc::format!("{}", error).starts_with("input 0 ECDSA signature for "));
     }
 
+    #[test]
+    fn new_rejects_more_input_maps_than_declared() {
+        let mut psbt = signed_psbt();
+        psbt.inputs.push(psbt.inputs[0].clone());
+
+        let error = match Finalizer::new(psbt.try_resolve().unwrap()) {
+            Err(error @ FinalizeError::InputCountMismatch { declared: 1, actual: 2 }) => error,
+            other => panic!("expected an input count mismatch, got {:?}", other),
+        };
+        assert_eq!(
+            alloc::format!("{}", error),
+            "input count mismatch: global declares 1 inputs but 2 input maps are present"
+        );
+    }
+
+    #[test]
+    fn new_rejects_fewer_input_maps_than_declared() {
+        let mut psbt = signed_psbt();
+        psbt.global.input_count = Count::from(2);
+
+        match Finalizer::new(psbt.try_resolve().unwrap()) {
+            Err(FinalizeError::InputCountMismatch { declared: 2, actual: 1 }) => {}
+            other => panic!("expected an input count mismatch, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn new_rejects_more_output_maps_than_declared() {
+        let mut psbt = signed_psbt();
+        psbt.outputs.push(psbt.outputs[0].clone());
+
+        let error = match Finalizer::new(psbt.try_resolve().unwrap()) {
+            Err(error @ FinalizeError::OutputCountMismatch { declared: 1, actual: 2 }) => error,
+            other => panic!("expected an output count mismatch, got {:?}", other),
+        };
+        assert_eq!(
+            alloc::format!("{}", error),
+            "output count mismatch: global declares 1 outputs but 2 output maps are present"
+        );
+    }
+
+    #[test]
+    fn new_rejects_fewer_output_maps_than_declared() {
+        let mut psbt = signed_psbt();
+        psbt.global.output_count = Count::from(2);
+
+        match Finalizer::new(psbt.try_resolve().unwrap()) {
+            Err(FinalizeError::OutputCountMismatch { declared: 2, actual: 1 }) => {}
+            other => panic!("expected an output count mismatch, got {:?}", other),
+        }
+    }
+
     /// Signs `psbt` with the fixture key (`TEST_XPRIV`).
     fn sign(psbt: Psbt) -> Psbt {
         let secp = Secp256k1::new();
