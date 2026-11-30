@@ -15,7 +15,7 @@ use crate::encoding::codecs::leaf_script::TapLeafScript;
 use crate::output::Output;
 use crate::psbt::{CombineError, Psbt, ResolvedPsbt};
 use crate::roles::signer::Signer;
-use crate::{ProprietaryKey, PsbtSighashType};
+use crate::{PreimageMap, ProprietaryKey, PsbtSighashType};
 
 /// Implements the BIP-370 Updater role.
 ///
@@ -129,13 +129,13 @@ pub struct InputPatch {
     /// value of the field to zero.
     pub bip32_derivations: BTreeMap<PublicKey, KeySource>,
     /// Map of RIPEMD160 hashes to their corresponding preimages (BIP-174).
-    pub ripemd160_preimages: BTreeMap<ripemd160::Hash, Vec<u8>>,
+    pub ripemd160_preimages: PreimageMap<ripemd160::Hash>,
     /// Map of SHA256 hashes to their corresponding preimages (BIP-174).
-    pub sha256_preimages: BTreeMap<sha256::Hash, Vec<u8>>,
+    pub sha256_preimages: PreimageMap<sha256::Hash>,
     /// Map of HASH160 hashes to their corresponding preimages (BIP-174).
-    pub hash160_preimages: BTreeMap<hash160::Hash, Vec<u8>>,
+    pub hash160_preimages: PreimageMap<hash160::Hash>,
     /// Map of HASH256 hashes to their corresponding preimages (BIP-174).
-    pub hash256_preimages: BTreeMap<sha256d::Hash, Vec<u8>>,
+    pub hash256_preimages: PreimageMap<sha256d::Hash>,
     /// Map of control blocks to script version pairs (BIP-371).
     pub tap_scripts: BTreeMap<ControlBlock, TapLeafScript>,
     /// Map of taproot x-only keys to origin info and leaf hashes contained in it (BIP-373).

@@ -417,6 +417,8 @@ pub enum InputDecodeError {
     PorCommitment(crate::map::por_commitment::PorCommitmentDecodeError),
     /// A recognized key type was routed to the unknown-key path.
     InvalidUnknownKey(InvalidUnknownKeyError),
+    /// A preimage does not hash to its declared key.
+    PreimageMismatch(super::preimage_map::PreimageMismatchError),
 }
 
 impl fmt::Display for InputDecodeError {
@@ -476,6 +478,7 @@ impl fmt::Display for InputDecodeError {
                 non_witness_utxo_txid, previous_txid
             ),
             Self::InvalidUnknownKey(ref e) => write!(f, "invalid unknown key: {}", e),
+            Self::PreimageMismatch(ref e) => write_err!(f, "preimage mismatch"; e),
         }
     }
 }
@@ -527,6 +530,7 @@ impl std::error::Error for InputDecodeError {
             Self::SpFieldMismatch => None,
             Self::PorCommitment(ref e) => Some(e),
             Self::InvalidUnknownKey(ref e) => Some(e),
+            Self::PreimageMismatch(ref e) => Some(e),
         }
     }
 }

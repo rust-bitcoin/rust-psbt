@@ -237,16 +237,20 @@ fn update_adds_preimage_maps() {
         .update(|mut draft| {
             draft.inputs[0]
                 .ripemd160_preimages
-                .insert(ripemd160::Hash::hash(&ripemd160_preimage), ripemd160_preimage.clone());
+                .insert(ripemd160::Hash::hash(&ripemd160_preimage), ripemd160_preimage.clone())
+                .unwrap();
             draft.inputs[0]
                 .sha256_preimages
-                .insert(sha256::Hash::hash(&sha256_preimage), sha256_preimage.clone());
+                .insert(sha256::Hash::hash(&sha256_preimage), sha256_preimage.clone())
+                .unwrap();
             draft.inputs[0]
                 .hash160_preimages
-                .insert(hash160::Hash::hash(&hash160_preimage), hash160_preimage.clone());
+                .insert(hash160::Hash::hash(&hash160_preimage), hash160_preimage.clone())
+                .unwrap();
             draft.inputs[0]
                 .hash256_preimages
-                .insert(sha256d::Hash::hash(&hash256_preimage), hash256_preimage.clone());
+                .insert(sha256d::Hash::hash(&hash256_preimage), hash256_preimage.clone())
+                .unwrap();
             draft
         })
         .unwrap()

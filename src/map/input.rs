@@ -37,6 +37,7 @@ use miniscript::{BareCtx, Descriptor, Legacy, Miniscript, Segwitv0, SigType, ToP
 
 use super::framing::{BytesKeyValueIter, KeyValueEncoder, KeyValueIter, ValueDecoder};
 use super::por_commitment::PorCommitment;
+use super::preimage_map::PreimageMap;
 use super::required_height_lock_time::RequiredHeightLockTime;
 use super::vout::{Vout, VoutEncoder};
 use super::{
@@ -237,17 +238,13 @@ pub struct Input {
     /// The Proof-of-Reserves commitment message (BIP-127, PSBT_IN_POR_COMMITMENT = 0x09).
     pub por_commitment: Option<PorCommitment>,
     /// RIPEMD160 hash to preimage map.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub ripemd160_preimages: BTreeMap<ripemd160::Hash, Vec<u8>>,
+    pub ripemd160_preimages: PreimageMap<ripemd160::Hash>,
     /// SHA256 hash to preimage map.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub sha256_preimages: BTreeMap<sha256::Hash, Vec<u8>>,
+    pub sha256_preimages: PreimageMap<sha256::Hash>,
     /// HSAH160 hash to preimage map.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub hash160_preimages: BTreeMap<hash160::Hash, Vec<u8>>,
+    pub hash160_preimages: PreimageMap<hash160::Hash>,
     /// HAS256 hash to preimage map.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub hash256_preimages: BTreeMap<sha256d::Hash, Vec<u8>>,
+    pub hash256_preimages: PreimageMap<sha256d::Hash>,
     /// Serialized taproot signature with sighash type for key spend.
     pub tap_key_sig: Option<taproot::Signature>,
     /// Map of `<xonlypubkey>|<leafhash>` with signature.
@@ -298,10 +295,10 @@ impl Input {
             final_script_sig: None,
             final_script_witness: None,
             por_commitment: None,
-            ripemd160_preimages: BTreeMap::new(),
-            sha256_preimages: BTreeMap::new(),
-            hash160_preimages: BTreeMap::new(),
-            hash256_preimages: BTreeMap::new(),
+            ripemd160_preimages: PreimageMap::new(),
+            sha256_preimages: PreimageMap::new(),
+            hash160_preimages: PreimageMap::new(),
+            hash256_preimages: PreimageMap::new(),
             tap_key_sig: None,
             tap_script_sigs: BTreeMap::new(),
             tap_scripts: BTreeMap::new(),
@@ -583,10 +580,10 @@ impl Input {
             witness_script: None,
             bip32_derivations: BTreeMap::new(),
             por_commitment: None,
-            ripemd160_preimages: BTreeMap::new(),
-            sha256_preimages: BTreeMap::new(),
-            hash160_preimages: BTreeMap::new(),
-            hash256_preimages: BTreeMap::new(),
+            ripemd160_preimages: PreimageMap::new(),
+            sha256_preimages: PreimageMap::new(),
+            hash160_preimages: PreimageMap::new(),
+            hash256_preimages: PreimageMap::new(),
             tap_key_sig: None,
             tap_script_sigs: BTreeMap::new(),
             tap_scripts: BTreeMap::new(),
@@ -1085,10 +1082,10 @@ pub struct InputDecoder {
     final_script_sig: Option<ScriptBuf>,
     final_script_witness: Option<Witness>,
     por_commitment: Option<PorCommitment>,
-    ripemd160_preimages: BTreeMap<ripemd160::Hash, Vec<u8>>,
-    sha256_preimages: BTreeMap<sha256::Hash, Vec<u8>>,
-    hash160_preimages: BTreeMap<hash160::Hash, Vec<u8>>,
-    hash256_preimages: BTreeMap<sha256d::Hash, Vec<u8>>,
+    ripemd160_preimages: PreimageMap<ripemd160::Hash>,
+    sha256_preimages: PreimageMap<sha256::Hash>,
+    hash160_preimages: PreimageMap<hash160::Hash>,
+    hash256_preimages: PreimageMap<sha256d::Hash>,
     tap_key_sig: Option<taproot::Signature>,
     tap_script_sigs: BTreeMap<(XOnlyPublicKey, TapLeafHash), taproot::Signature>,
     tap_scripts: BTreeMap<ControlBlock, TapLeafScript>,
@@ -1714,52 +1711,48 @@ impl Decoder for InputDecoder {
                     let value = decoder.end().map_err(InputDecodeError::Ripemd160Preimage)?;
                     let hash = ripemd160::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.ripemd160_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.ripemd160_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.ripemd160_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 DecoderStage::DecodingSha256 { key, decoder } => {
                     let value = decoder.end().map_err(InputDecodeError::Sha256Preimage)?;
                     let hash = sha256::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.sha256_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.sha256_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.sha256_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 DecoderStage::DecodingHash160 { key, decoder } => {
                     let value = decoder.end().map_err(InputDecodeError::Hash160Preimage)?;
                     let hash = hash160::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.hash160_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.hash160_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.hash160_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 DecoderStage::DecodingHash256 { key, decoder } => {
                     let value = decoder.end().map_err(InputDecodeError::Hash256Preimage)?;
                     let hash = sha256d::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.hash256_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.hash256_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.hash256_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 DecoderStage::DecodingTapScriptSig { key, decoder } => {
@@ -3182,12 +3175,26 @@ mod test {
         let ks: KeySource = (Fingerprint::from([6u8; 4]), DerivationPath::default());
         input.bip32_derivations.insert(pk, ks.clone());
 
+        let ripemd_preimage = vec![0x42; 32];
         input
             .ripemd160_preimages
-            .insert(ripemd160::Hash::from_byte_array([7u8; 20]), vec![0x42; 32]);
-        input.sha256_preimages.insert(sha256::Hash::from_byte_array([8u8; 32]), vec![0x43; 32]);
-        input.hash160_preimages.insert(hash160::Hash::from_byte_array([9u8; 20]), vec![0x44; 20]);
-        input.hash256_preimages.insert(sha256d::Hash::from_byte_array([10u8; 32]), vec![0x45; 32]);
+            .insert(ripemd160::Hash::hash(&ripemd_preimage), ripemd_preimage)
+            .unwrap();
+        let sha256_preimage = vec![0x43; 32];
+        input
+            .sha256_preimages
+            .insert(sha256::Hash::hash(&sha256_preimage), sha256_preimage)
+            .unwrap();
+        let hash160_preimage = vec![0x44; 20];
+        input
+            .hash160_preimages
+            .insert(hash160::Hash::hash(&hash160_preimage), hash160_preimage)
+            .unwrap();
+        let hash256_preimage = vec![0x45; 32];
+        input
+            .hash256_preimages
+            .insert(sha256d::Hash::hash(&hash256_preimage), hash256_preimage)
+            .unwrap();
 
         let leaf = TapLeafHash::from_slice(&[12u8; 32]).unwrap();
         input.tap_script_sigs.insert(
