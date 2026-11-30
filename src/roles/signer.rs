@@ -953,7 +953,7 @@ impl<'id> SignableInput<'id> {
         let output_type = input.output_type().map_err(|_| SignError::UnknownOutputType)?;
 
         // A witness UTXO cannot back a legacy (non-witness) signature.
-        if input.witness_utxo.is_some() && matches!(output_type, OutputType::Bare) {
+        if input.witness_utxo.is_some() && output_type.uses_legacy_signature() {
             return Err(SignError::NonWitnessSig);
         }
 
@@ -1603,6 +1603,14 @@ mod test {
             SignableInput::verify(&psbt, 0),
             Err(SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo))
         );
+    }
+
+    #[test]
+    fn verify_rejects_witness_utxo_for_bare_output() {
+        let pubkey = PublicKey::from_slice(&[2u8; 33]).unwrap();
+        let script_pubkey = ScriptBuf::new_p2pkh(&pubkey.pubkey_hash());
+        let psbt = funded_psbt(TxOut { value: Amount::from_sat(1_000), script_pubkey });
+        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::NonWitnessSig));
     }
 
     #[test]

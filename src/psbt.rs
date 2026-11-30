@@ -554,6 +554,17 @@ pub enum OutputType {
 }
 
 impl OutputType {
+    /// Returns `true` if this output type uses a legacy (non-witness) signature that does
+    /// not commit to the input amount.
+    ///
+    /// Both [`Bare`](Self::Bare) (P2PK/P2PKH) and [`Sh`](Self::Sh) (legacy P2SH, i.e. a
+    /// redeem script that is neither P2WPKH nor P2WSH) are signed with ECDSA using the
+    /// pre-BIP-143 sighash algorithm ([`legacy_signature_hash`]), which omits the input
+    /// amount from the signed digest.
+    ///
+    /// [`legacy_signature_hash`]: bitcoin::sighash::SighashCache::legacy_signature_hash
+    pub fn uses_legacy_signature(&self) -> bool { matches!(self, Self::Bare | Self::Sh) }
+
     /// The signing algorithm used to sign this output type.
     pub fn signing_algorithm(&self) -> SigningAlgorithm {
         match self {
