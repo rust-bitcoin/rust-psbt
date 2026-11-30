@@ -7,13 +7,15 @@
 //!
 //! # Supported BIPs
 //!
-//! | BIP | Description | Status |
-//! |-----|-------------|--------|
-//! | [BIP-127] | Proof of Reserves | Full |
-//! | [BIP-174] | PSBT Version 0 | Serialization and Deserialization |
-//! | [BIP-370] | PSBT Version 2 | Full |
-//! | [BIP-371] | Taproot fields for PSBT | Full |
-//! | [BIP-375] | Silent Payments in PSBT | Experimental (feature `silent-payments`) |
+//! | BIP       | Description             | Status                           |
+//! |-----------|-------------------------|----------------------------------|
+//! | [BIP-127] | Proof of Reserves       | Full                             |
+//! | [BIP-174] | Version 0               | Codecs Only                      |
+//! | [BIP-370] | Version 2               | Full                             |
+//! | [BIP-371] | Taproot Fields          | Full                             |
+//! | [BIP-373] | MuSig Fields            | Experimental (`musig`)           |
+//! | [BIP-375] | Receive Silent Payments | Experimental (`silent-payments`) |
+//! | [BIP-376] | Spend Silent Payments   | Planned                          |
 //!
 //! # Serialization
 //!
@@ -38,7 +40,9 @@
 //! [BIP-174]: <https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki>
 //! [BIP-370]: <https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki>
 //! [BIP-371]: <https://github.com/bitcoin/bips/blob/master/bip-0371.mediawiki>
+//! [BIP-373]: <https://github.com/bitcoin/bips/blob/master/bip-0373.mediawiki>
 //! [BIP-375]: <https://github.com/bitcoin/bips/blob/master/bip-0375.mediawiki>
+//! [BIP-376]: <https://github.com/bitcoin/bips/blob/master/bip-0376.mediawiki>
 
 #![no_std]
 #![doc(test(attr(deny(unused))))]
