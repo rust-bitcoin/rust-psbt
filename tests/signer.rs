@@ -210,7 +210,7 @@ fn assume_signs_witness_only_input() {
     // Strictly, a witness-only non-P2TR input cannot be verified.
     assert_eq!(
         signer.signing_set(&[0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 
     // The user attests the funding data out-of-band and signs anyway.
@@ -241,7 +241,7 @@ fn strict_sign_all_blocked_by_other_users_input() {
     // Strict signing: A's unverifiable witness-only input blocks signing.
     assert_eq!(
         signer.signing_set(&[0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 
     // User B can still sign his own input alone.
@@ -305,7 +305,7 @@ fn strict_sign_succeeds_after_utxo_upgrade() {
     // Strict signing fails on user A's witness-only input.
     assert_eq!(
         signer.signing_set(&[0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 
     // User A updates input 0 with its full funding transaction.
@@ -473,8 +473,7 @@ fn two_users_sign_taproot_script_path() {
 // declared one: strict signing rejects the input, the assume path still signs.
 #[test]
 fn sighash_mismatch_strict_rejects_assume_signs() {
-    let secp = Secp256k1::new();
-    let (keys, public_key) = user(1);
+    let (_, public_key) = user(1);
 
     let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
     psbt.inputs[0].sighash_type = Some(PsbtSighashType::ALL);
@@ -489,13 +488,7 @@ fn sighash_mismatch_strict_rejects_assume_signs() {
 
     let signer = Signer::new(psbt.try_resolve().unwrap());
     assert_eq!(signer.signing_set(&[0]).unwrap_err(), SignError::SighashMismatch);
-
-    // The assume path only trusts the caller's funding-data attestation and signs: the fresh
-    // SIGHASH_ALL signature replaces the mismatching one.
-    let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&keys, &secp).unwrap();
-    let psbt = signer.apply(sigs).unwrap().psbt();
-    assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
-    assert_eq!(psbt.inputs[0].partial_sigs[&public_key].sighash_type, EcdsaSighashType::All);
+    assert_eq!(signer.signing_set_unchecked(&[0]).unwrap_err(), SignError::SighashMismatch);
 }
 
 // The witness UTXO and the full funding transaction disagree: both the strict and the assume path
@@ -583,11 +576,11 @@ fn sign_all_fails_to_sign_all_witness_only() {
 
     assert_eq!(
         signer.signing_set(&[0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
     assert_eq!(
         signer.signing_set(&[1]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 }
 
