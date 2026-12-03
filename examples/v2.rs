@@ -240,14 +240,13 @@ impl Bob {
         let path = Self::PATH.parse::<DerivationPath>()?;
         let xpriv = self.0.master.derive_priv(&self.0.secp, &path)?;
 
-        let mut signer = Signer::new(psbt.try_resolve()?);
-        let sigs = signer.session(|mut session| {
-            let input = session
-                .signable_input(1)
-                .expect("owned input with full tx prevout should be verifiable");
-            session.get_input_sigs(&input, &xpriv, &self.0.secp)
-        });
-        let psbt = signer.apply([sigs]).unwrap().psbt();
+        let signer = Signer::new(psbt.try_resolve()?);
+        let sigs = signer
+            .signing_set_unchecked(&[1])
+            .expect("owned input with full tx prevout should be signable")
+            .sign(&xpriv, &self.0.secp)
+            .expect("signing should succeed");
+        let psbt = signer.apply(sigs).unwrap().psbt();
         Ok(psbt)
     }
 
@@ -328,12 +327,13 @@ impl Entity {
         let path = derivation_path.parse::<DerivationPath>()?;
         let xpriv = self.master.derive_priv(&self.secp, &path)?;
 
-        let mut signer = Signer::new(psbt.try_resolve()?);
-        let sigs = signer.session(|mut session| {
-            let inputs =
-                session.assume_checked_inputs().expect("Malformed input, cannot be signed");
-            session.get_all(&inputs, &xpriv, &self.secp)
-        });
+        let indexes: Vec<usize> = (0..psbt.inputs.len()).collect();
+        let signer = Signer::new(psbt.try_resolve()?);
+        let sigs = signer
+            .signing_set_unchecked(&indexes)
+            .expect("Malformed input, cannot be signed")
+            .sign(&xpriv, &self.secp)
+            .expect("signing should succeed");
         let psbt = signer.apply(sigs).unwrap().psbt();
         Ok(psbt)
     }
