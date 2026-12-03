@@ -84,10 +84,8 @@ impl Signer {
     ///
     /// [`non_witness_utxo`]: crate::Input::non_witness_utxo
     pub fn signing_set_unchecked(&self, indexes: &[usize]) -> Result<SigningSet<'_>, SignError> {
-        let mut inputs = Vec::with_capacity(indexes.len());
-        for &index in indexes {
-            inputs.push(self.validate_input(index)?);
-        }
+        let inputs =
+            indexes.iter().map(|&i| SignableInput::new(&self.psbt, i)).collect::<Result<_, _>>()?;
 
         Ok(SigningSet { signer: self, inputs, grind: Grind::LowR })
     }
@@ -180,103 +178,6 @@ impl Signer {
             OutputType::Tr => self.taproot_signatures(cache, input, keys, secp),
             _ => self.ecdsa_signatures(cache, input, grind, keys, secp),
         }
-    }
-
-    /// Validates that `index` points to a well-formed, internally consistent input whose
-    /// scripts and keys match the funding output and whose sighash declarations agree.
-    fn validate_input(&self, index: usize) -> Result<SignableInput<'_>, SignError> {
-        let input = self.psbt.checked_input(index).map_err(SignError::IndexOutOfBounds)?;
-        let prevout = input.funding_utxo().map_err(SignError::FundingUtxo)?;
-        let output_type = input.output_type().map_err(|_| SignError::UnknownOutputType)?;
-
-        if input.witness_utxo.is_some() && output_type.uses_legacy_signature() {
-            return Err(SignError::NonWitnessSig);
-        }
-
-        // Redeem/witness script matching against the scriptPubKey.
-        let spk = &prevout.script_pubkey;
-        if let Some(ref redeem_script) = input.redeem_script {
-            if ScriptBuf::new_p2sh(&redeem_script.script_hash()) != *spk {
-                return Err(SignError::RedeemScriptMismatch);
-            }
-        }
-        if let Some(ref witness_script) = input.witness_script {
-            match output_type {
-                OutputType::Wsh if ScriptBuf::new_p2wsh(&witness_script.wscript_hash()) != *spk => {
-                    return Err(SignError::WitnessScriptMismatchWsh);
-                }
-                OutputType::ShWsh =>
-                    if let Some(ref redeem_script) = input.redeem_script {
-                        if ScriptBuf::new_p2wsh(&witness_script.wscript_hash()) != *redeem_script
-                            || ScriptBuf::new_p2sh(&redeem_script.script_hash()) != *spk
-                        {
-                            return Err(SignError::WitnessScriptMismatchShWsh);
-                        }
-                    },
-                _ => (),
-            }
-        }
-
-        // The declared taproot key material must produce the output key committed to by the
-        // prevout's scriptPubKey.
-        if matches!(output_type, OutputType::Tr) {
-            if let Some(internal_key) = input.tap_internal_key {
-                let secp = Secp256k1::verification_only();
-                let output_key = ScriptBuf::new_p2tr(&secp, internal_key, input.tap_merkle_root);
-                if output_key != *spk {
-                    return Err(SignError::TaprootInternalKeyMismatch);
-                }
-            }
-        }
-
-        // The sighash type a new signature should use.
-        let sighash_ty = match input.sighash_type {
-            None if matches!(output_type, OutputType::Tr) =>
-                PsbtSighashType::from(TapSighashType::Default),
-            None => PsbtSighashType::ALL,
-            Some(ty) => ty,
-        };
-
-        // SIGHASH_SINGLE without a matching output.
-        if sighash_ty.is_single() && index >= self.psbt.outputs.len() {
-            return Err(SignError::SighashSingleMissingOutput);
-        }
-
-        // Existing signatures' sighash types must agree with the expected one.
-        let mismatch = |s: PsbtSighashType| s != sighash_ty;
-        let has_mismatch =
-            input.tap_key_sig.is_some_and(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
-                || input
-                    .tap_script_sigs
-                    .values()
-                    .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
-                || input
-                    .partial_sigs
-                    .values()
-                    .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)));
-        if has_mismatch {
-            return Err(SignError::SighashMismatch);
-        }
-
-        let script_code = match output_type {
-            OutputType::Bare | OutputType::Wpkh => prevout.script_pubkey.clone(),
-            OutputType::Sh | OutputType::ShWpkh =>
-                input.redeem_script.clone().ok_or(SignError::MissingRedeemScript)?,
-            OutputType::Wsh | OutputType::ShWsh =>
-                input.witness_script.clone().ok_or(SignError::MissingWitnessScript)?,
-            OutputType::Tr => ScriptBuf::new(),
-        };
-
-        match output_type {
-            OutputType::Tr => {
-                input.taproot_hash_ty().map_err(|_| SignError::InvalidSighashType)?;
-            }
-            _ => {
-                input.ecdsa_hash_ty().map_err(|_| SignError::InvalidSighashType)?;
-            }
-        }
-
-        Ok(SignableInput { index, output_type, prevout, script_code, sighash_ty })
     }
 
     fn ecdsa_signatures<C, K>(
@@ -530,6 +431,105 @@ struct SignableInput<'a> {
     prevout: &'a TxOut,
     script_code: ScriptBuf,
     sighash_ty: PsbtSighashType,
+}
+
+impl<'a> SignableInput<'a> {
+    /// Validates that `index` points to a well-formed, internally consistent input whose
+    /// scripts and keys match the funding output and whose sighash declarations agree.
+    fn new(psbt: &'a ResolvedPsbt, index: usize) -> Result<Self, SignError> {
+        let input = psbt.checked_input(index).map_err(SignError::IndexOutOfBounds)?;
+        let prevout = input.funding_utxo().map_err(SignError::FundingUtxo)?;
+        let output_type = input.output_type().map_err(|_| SignError::UnknownOutputType)?;
+
+        if input.witness_utxo.is_some() && output_type.uses_legacy_signature() {
+            return Err(SignError::NonWitnessSig);
+        }
+
+        // Redeem/witness script matching against the scriptPubKey.
+        let spk = &prevout.script_pubkey;
+        if let Some(ref redeem_script) = input.redeem_script {
+            if ScriptBuf::new_p2sh(&redeem_script.script_hash()) != *spk {
+                return Err(SignError::RedeemScriptMismatch);
+            }
+        }
+        if let Some(ref witness_script) = input.witness_script {
+            match output_type {
+                OutputType::Wsh if ScriptBuf::new_p2wsh(&witness_script.wscript_hash()) != *spk => {
+                    return Err(SignError::WitnessScriptMismatchWsh);
+                }
+                OutputType::ShWsh =>
+                    if let Some(ref redeem_script) = input.redeem_script {
+                        if ScriptBuf::new_p2wsh(&witness_script.wscript_hash()) != *redeem_script
+                            || ScriptBuf::new_p2sh(&redeem_script.script_hash()) != *spk
+                        {
+                            return Err(SignError::WitnessScriptMismatchShWsh);
+                        }
+                    },
+                _ => (),
+            }
+        }
+
+        // The declared taproot key material must produce the output key committed to by the
+        // prevout's scriptPubKey.
+        if matches!(output_type, OutputType::Tr) {
+            if let Some(internal_key) = input.tap_internal_key {
+                let secp = Secp256k1::verification_only();
+                let output_key = ScriptBuf::new_p2tr(&secp, internal_key, input.tap_merkle_root);
+                if output_key != *spk {
+                    return Err(SignError::TaprootInternalKeyMismatch);
+                }
+            }
+        }
+
+        // The sighash type a new signature should use.
+        let sighash_ty = match input.sighash_type {
+            None if matches!(output_type, OutputType::Tr) =>
+                PsbtSighashType::from(TapSighashType::Default),
+            None => PsbtSighashType::ALL,
+            Some(ty) => ty,
+        };
+
+        // SIGHASH_SINGLE without a matching output.
+        if sighash_ty.is_single() && index >= psbt.outputs.len() {
+            return Err(SignError::SighashSingleMissingOutput);
+        }
+
+        // Existing signatures' sighash types must agree with the expected one.
+        let mismatch = |s: PsbtSighashType| s != sighash_ty;
+        let has_mismatch =
+            input.tap_key_sig.is_some_and(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
+                || input
+                    .tap_script_sigs
+                    .values()
+                    .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
+                || input
+                    .partial_sigs
+                    .values()
+                    .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)));
+        if has_mismatch {
+            return Err(SignError::SighashMismatch);
+        }
+
+        let script_code = match output_type {
+            OutputType::Bare | OutputType::Wpkh => prevout.script_pubkey.clone(),
+            OutputType::Sh | OutputType::ShWpkh =>
+                input.redeem_script.clone().ok_or(SignError::MissingRedeemScript)?,
+            OutputType::Wsh | OutputType::ShWsh =>
+                input.witness_script.clone().ok_or(SignError::MissingWitnessScript)?,
+            OutputType::Tr => ScriptBuf::new(),
+        };
+
+        match output_type {
+            OutputType::Tr => {
+                input.taproot_hash_ty().map_err(|_| SignError::InvalidSighashType)?;
+            }
+            _ => {
+                input.ecdsa_hash_ty().map_err(|_| SignError::InvalidSighashType)?;
+            }
+        }
+
+        Ok(SignableInput { index, output_type, prevout, script_code, sighash_ty })
+    }
 }
 
 /// The taproot key material the signature is associated with.
@@ -1103,7 +1103,7 @@ mod test {
         let script_pubkey = ScriptBuf::new_p2pkh(&pubkey.pubkey_hash());
         let psbt = funded_psbt(TxOut { value: Amount::from_sat(1_000), script_pubkey });
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::NonWitnessSig)
         );
     }
@@ -1112,7 +1112,7 @@ mod test {
     fn assume_checked_accepts_witness_only_non_p2tr() {
         let mut psbt = wpkh_psbt();
         witness_only(&mut psbt);
-        assert!(Signer::new(psbt.try_resolve().unwrap()).validate_input(0).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1121,7 +1121,7 @@ mod test {
         // Point the input at a different txid than its non-witness UTXO.
         psbt.inputs[0].previous_txid = OutPoint::null().txid;
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::FundingUtxo(FundingUtxoError::MismatchingTxid))
         );
     }
@@ -1133,7 +1133,7 @@ mod test {
         psbt.global.output_count = Count::from(0);
         psbt.inputs[0].sighash_type = Some(EcdsaSighashType::Single.into());
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::SighashSingleMissingOutput)
         );
     }
@@ -1145,7 +1145,7 @@ mod test {
         let mut psbt = funded_psbt(TxOut { value: Amount::from_sat(1_000), script_pubkey });
         psbt.inputs[0].witness_script = Some(witness_script);
 
-        assert!(Signer::new(psbt.try_resolve().unwrap()).validate_input(0).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1157,7 +1157,7 @@ mod test {
         psbt.inputs[0].witness_script = Some(wrong_witness_script);
 
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::WitnessScriptMismatchWsh)
         );
     }
@@ -1175,7 +1175,7 @@ mod test {
         psbt.inputs[0].witness_script = Some(wrong_witness_script);
 
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::WitnessScriptMismatchShWsh)
         );
     }
@@ -1195,7 +1195,7 @@ mod test {
         });
 
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::SighashMismatch)
         );
     }
@@ -1217,7 +1217,7 @@ mod test {
         );
 
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::SighashMismatch)
         );
     }
@@ -1237,7 +1237,7 @@ mod test {
         );
 
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::SighashMismatch)
         );
     }
@@ -1248,7 +1248,7 @@ mod test {
         let mut psbt = wpkh_psbt();
         psbt.inputs[0].sighash_type = Some(PsbtSighashType::from(EcdsaSighashType::Single));
 
-        assert!(Signer::new(psbt.try_resolve().unwrap()).validate_input(0).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1261,7 +1261,7 @@ mod test {
         psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
         psbt.inputs[0].sighash_type = Some(PsbtSighashType::from(TapSighashType::Default));
 
-        assert!(Signer::new(psbt.try_resolve().unwrap()).validate_input(0).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1271,7 +1271,7 @@ mod test {
         let mut psbt = two_inputs_one_output_psbt();
         psbt.inputs[1].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
 
-        assert!(Signer::new(psbt.try_resolve().unwrap()).validate_input(1).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 1).is_ok());
     }
 
     #[test]
@@ -1279,7 +1279,7 @@ mod test {
         // The signer's sighash must equal an independent SighashCache computation for the input.
         let signer = Signer::new(wpkh_psbt().try_resolve().unwrap());
         let mut cache = SighashCache::new(signer.psbt.unsigned_tx());
-        let input = signer.validate_input(0).unwrap();
+        let input = SignableInput::new(&signer.psbt, 0).unwrap();
         let (msg, ty) = Signer::ecdsa_sighash(&mut cache, &input);
 
         // Recompute independently from the input's (validated) funding UTXO.
@@ -1324,7 +1324,7 @@ mod test {
         };
         let signer = Signer::new(psbt.try_resolve().unwrap());
         let mut cache = SighashCache::new(signer.psbt.unsigned_tx());
-        let input = signer.validate_input(0).unwrap();
+        let input = SignableInput::new(&signer.psbt, 0).unwrap();
         let (msg, ty) = signer.taproot_sighash(&mut cache, &input, None);
 
         // Recompute independently: key-path spend over the single prevout.
@@ -1388,7 +1388,7 @@ mod test {
         );
 
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::SighashMismatch)
         );
     }
@@ -1455,11 +1455,11 @@ mod test {
         psbt.inputs[0].tap_internal_key = Some(XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap());
 
         assert_eq!(
-            Signer::new(psbt.clone().try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.clone().try_resolve().unwrap(), 0),
             Err(SignError::TaprootInternalKeyMismatch)
         );
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).validate_input(0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::TaprootInternalKeyMismatch)
         );
     }
