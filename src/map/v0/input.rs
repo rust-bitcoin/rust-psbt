@@ -52,6 +52,7 @@ use crate::encoding::{PsbtDecode, PsbtEncode};
 use crate::input::Input;
 use crate::map::error::{InputDecodeError, KeyDecodeError};
 use crate::map::framing::{KeyValueEncoder, ValueDecoder};
+use crate::map::PreimageMap;
 use crate::sighash_type::PsbtSighashType;
 #[cfg(feature = "silent-payments")]
 use crate::silent_payments::DleqProof;
@@ -714,10 +715,10 @@ pub(crate) struct InputV0 {
     pub(crate) final_script_sig: Option<ScriptBuf>,
     pub(crate) final_script_witness: Option<Witness>,
     pub(crate) por_commitment: Option<PorCommitment>,
-    pub(crate) ripemd160_preimages: BTreeMap<ripemd160::Hash, Vec<u8>>,
-    pub(crate) sha256_preimages: BTreeMap<sha256::Hash, Vec<u8>>,
-    pub(crate) hash160_preimages: BTreeMap<hash160::Hash, Vec<u8>>,
-    pub(crate) hash256_preimages: BTreeMap<sha256d::Hash, Vec<u8>>,
+    pub(crate) ripemd160_preimages: PreimageMap<ripemd160::Hash>,
+    pub(crate) sha256_preimages: PreimageMap<sha256::Hash>,
+    pub(crate) hash160_preimages: PreimageMap<hash160::Hash>,
+    pub(crate) hash256_preimages: PreimageMap<sha256d::Hash>,
     pub(crate) tap_key_sig: Option<taproot::Signature>,
     pub(crate) tap_script_sigs: BTreeMap<(XOnlyPublicKey, TapLeafHash), taproot::Signature>,
     pub(crate) tap_scripts: BTreeMap<ControlBlock, TapLeafScript>,
@@ -789,10 +790,10 @@ pub(crate) struct InputMapDecoder {
     final_script_sig: Option<ScriptBuf>,
     final_script_witness: Option<Witness>,
     por_commitment: Option<PorCommitment>,
-    ripemd160_preimages: BTreeMap<ripemd160::Hash, Vec<u8>>,
-    sha256_preimages: BTreeMap<sha256::Hash, Vec<u8>>,
-    hash160_preimages: BTreeMap<hash160::Hash, Vec<u8>>,
-    hash256_preimages: BTreeMap<sha256d::Hash, Vec<u8>>,
+    ripemd160_preimages: PreimageMap<ripemd160::Hash>,
+    sha256_preimages: PreimageMap<sha256::Hash>,
+    hash160_preimages: PreimageMap<hash160::Hash>,
+    hash256_preimages: PreimageMap<sha256d::Hash>,
     tap_key_sig: Option<taproot::Signature>,
     tap_script_sigs: BTreeMap<(XOnlyPublicKey, TapLeafHash), taproot::Signature>,
     tap_scripts: BTreeMap<ControlBlock, TapLeafScript>,
@@ -1048,52 +1049,48 @@ impl Decoder for InputMapDecoder {
                     let value = decoder.end().map_err(InputDecodeError::Ripemd160Preimage)?;
                     let hash = ripemd160::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.ripemd160_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.ripemd160_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.ripemd160_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
                 InputStage::DecodingSha256 { key, decoder } => {
                     let value = decoder.end().map_err(InputDecodeError::Sha256Preimage)?;
                     let hash = sha256::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.sha256_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.sha256_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.sha256_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
                 InputStage::DecodingHash160 { key, decoder } => {
                     let value = decoder.end().map_err(InputDecodeError::Hash160Preimage)?;
                     let hash = hash160::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.hash160_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.hash160_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.hash160_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
                 InputStage::DecodingHash256 { key, decoder } => {
                     let value = decoder.end().map_err(InputDecodeError::Hash256Preimage)?;
                     let hash = sha256d::Hash::from_slice(&key.key)
                         .map_err(InputDecodeError::InvalidHash)?;
-                    match self.hash256_preimages.entry(hash) {
-                        btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
-                        }
-                        btree_map::Entry::Occupied(_) =>
-                            return Err(InputDecodeError::DuplicateKey(key)),
+                    if self.hash256_preimages.contains_key(&hash) {
+                        return Err(InputDecodeError::DuplicateKey(key));
                     }
+                    self.hash256_preimages
+                        .insert(hash, value)
+                        .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
                 InputStage::DecodingTapScriptSig { key, decoder } => {

@@ -38,7 +38,9 @@ macro_rules! v2_combine_option {
 macro_rules! v2_combine_map {
     ($thing:ident, $slf:ident, $other:ident) => {
         for (key, value) in $other.$thing {
-            $slf.$thing.entry(key).or_insert(value);
+            if !$slf.$thing.contains_key(&key) {
+                let _ = $slf.$thing.insert(key, value);
+            }
         }
     };
 }
@@ -48,6 +50,9 @@ pub mod count;
 pub use count::Count;
 /// Error types shared by map decoders.
 pub mod error;
+/// Validated hash-to-preimage map.
+pub mod preimage_map;
+pub use preimage_map::{PreimageMap, PreimageMismatchError};
 /// Map-level framing: key-value framing and per-field encoder/decoder aliases.
 pub(crate) mod framing;
 /// The `global-map`.

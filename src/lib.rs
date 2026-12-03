@@ -112,6 +112,8 @@ pub use crate::{
         KeyEncoder,
         PorCommitment,
         PorCommitmentDecodeError,
+        PreimageMap,
+        PreimageMismatchError,
         ProprietaryKey,
         ProprietaryKeyEncoder,
         ProprietaryType,

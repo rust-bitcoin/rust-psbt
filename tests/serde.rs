@@ -52,7 +52,11 @@ fn round_trip_json() {
     input.tap_internal_key = Some(xonly);
     input.tap_merkle_root = Some(TapNodeHash::all_zeros());
     input.bip32_derivations = BTreeMap::from([(pk, key_source.clone())]);
-    input.hash256_preimages = BTreeMap::from([(sha256d::Hash::all_zeros(), vec![0xdd; 8])]);
+    let preimage = vec![0xdd; 8];
+    let hash = sha256d::Hash::hash(&preimage);
+    let mut preimages = psbt_v2::PreimageMap::new();
+    preimages.insert(hash, preimage).unwrap();
+    input.hash256_preimages = preimages;
     input.proprietaries = BTreeMap::from([(
         ProprietaryKey { prefix: b"test".to_vec(), subtype: 0x01u64, key: vec![0xaa; 2] },
         vec![0xbb; 4],
