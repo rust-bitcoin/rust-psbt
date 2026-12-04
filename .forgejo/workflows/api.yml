@@ -19,7 +19,7 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          cargo rbmt api --baseline "${{ forgejo.event.pull_request.base.sha }}" --no-print
+          cargo rbmt api --baseline "${{ forgejo.event.pull_request.base.sha }}"
           echo "exit_code=$?" >> "$FORGEJO_OUTPUT"
       - name: Toggle Label
         env:
