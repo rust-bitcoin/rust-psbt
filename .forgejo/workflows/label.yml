@@ -1,9 +1,17 @@
 ---
-# Picks up artifacts from unprivileged workflows and applies
-# or removes labels on the PR. Add new artifact handlers here.
+# Picks up artifacts from unprivileged workflows and applies or removes labels
+# on the PR. Add new artifact handlers here. Runs from the default branch with
+# write access. Never checks out PR code, only interacts with the validated
+# artifact and the API.
 #
-# Runs from the default branch with write access. Never checks out
-# PR code, only interacts with the validated artifact and the API.
+# Artifact download uses curl against the Forgejo v16+ REST API
+# (/actions/runs/{id}/artifacts) instead of download-artifact@v4. v4 is blocked
+# by a GHES guard in the @actions/artifact npm package and the Forgejo-patched
+# fork isn't GitHub-API-compatible, tracked in [#8004]. The upload side uses
+# upload-artifact@v3 for the same reason, v3 uses the older protobuf artifact
+# back end without the GHES guard.
+#
+# [#8004]: https://codeberg.org/forgejo/forgejo/issues/8004
 
 name: Label
 
@@ -18,10 +26,29 @@ jobs:
     if: ${{ forgejo.event.workflow_run.conclusion == 'success' }}
     steps:
       - name: Download
-        uses: https://data.forgejo.org/forgejo/download-artifact@c850b930e6ba138125429b7e5c93fc707a7f8427 # v4.1.4
-        with:
-          name: api-diff
-          run-id: ${{ forgejo.event.workflow_run.id }}
+        env:
+          FORGEJO_API: ${{ forgejo.api_url }}
+          TOKEN: ${{ forgejo.token }}
+          REPO: ${{ forgejo.repository }}
+          RUN_ID: ${{ forgejo.event.workflow_run.id }}
+        run: |
+          # There should be just one `api-diff` artifact per run-id.
+          artifacts=$(curl -sS \
+            -H "Authorization: token $TOKEN" \
+            "$FORGEJO_API/repos/$REPO/actions/runs/$RUN_ID/artifacts?name=api-diff")
+
+          artifact_id=$(echo "$artifacts" | jq -r '.artifacts[0].id // empty')
+          if [ -z "$artifact_id" ] || [ "$artifact_id" = "null" ]; then
+            echo "No api-diff artifact found in run $RUN_ID, skipping"
+            exit 0
+          fi
+
+          curl -sS -o api-diff.zip \
+            -H "Authorization: token $TOKEN" \
+            "$FORGEJO_API/repos/$REPO/actions/artifacts/$artifact_id/zip"
+
+          unzip -o api-diff.zip
+
       - name: Label
         env:
           FORGEJO_API: ${{ forgejo.api_url }}
