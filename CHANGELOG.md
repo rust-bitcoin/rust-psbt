@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## 0.4.0 - 2026-12-04
+## [0.4.0] - 2026-12-04
 
 The 0.4.0 release is a near-complete rewrite of the crate. The role-based
 v2 API is now the primary interface, the v0 module has been reduced to
