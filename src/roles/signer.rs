@@ -49,7 +49,7 @@ impl Signer {
     ///
     /// **Fee-burn safety** requires one of two conditions across the whole PSBT:
     ///
-    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash —
+    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash,
     ///    the BIP-341 sighash commits to *all* input amounts, so a forged value on
     ///    any input invalidates the P2TR signature. [`sign`](SigningSet::sign)
     ///    enforces that this input actually produces a signature.
@@ -611,7 +611,7 @@ impl TypedSigs {
 
 impl InputSigs {
     /// Returns `true` if this input produced no signatures.
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
+    pub fn is_empty(&self) -> bool { self.signatures.is_empty() }
 
     /// Returns the number of signatures produced for this input. Can be zero.
     pub fn len(&self) -> usize { self.signatures.len() }
@@ -1636,6 +1636,8 @@ mod test {
         let (psbt, _) = keyed_psbt();
         let signer = Signer::new(psbt.try_resolve().unwrap());
         let empty = InputSigs { index: 1, signatures: TypedSigs::Ecdsa(vec![]) };
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
         let err = signer.apply([empty]).expect_err("out-of-bounds index is rejected");
         assert_eq!(
             err,
