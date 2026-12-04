@@ -317,11 +317,10 @@ fn strict_sign_succeeds_after_utxo_upgrade() {
         },
     ));
 
-    // User B's strict signing now succeeds.
+    // User B's strict signing now succeeds with their own input.
     let signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.signing_set([0, 1]).unwrap().sign(&b_keys, &secp).unwrap();
+    let sigs = signer.signing_set([1]).unwrap().sign(&b_keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
-    assert!(psbt.inputs[0].partial_sigs.is_empty());
     assert_eq!(psbt.inputs[1].partial_sigs.len(), 1);
 }
 

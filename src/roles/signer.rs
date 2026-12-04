@@ -49,9 +49,10 @@ impl Signer {
     ///
     /// **Fee-burn safety** requires one of two conditions across the whole PSBT:
     ///
-    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash:
+    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash —
     ///    the BIP-341 sighash commits to *all* input amounts, so a forged value on
-    ///    any input invalidates the P2TR signature.
+    ///    any input invalidates the P2TR signature. [`sign`](SigningSet::sign)
+    ///    enforces that this input actually produces a signature.
     /// 2. Every input carries a [`non_witness_utxo`] so each value can be
     ///    cryptographically verified independently.
     ///
@@ -117,7 +118,8 @@ impl Signer {
     /// Clears `PSBT_GLOBAL_TX_MODIFIABLE` for each input signed.
     ///
     /// Fails on the first entry whose index is out of bounds (only possible for signatures created
-    /// for a different [`Psbt`]). Entries that produced no signatures are accepted and skipped.
+    /// for a different [`Psbt`]). Empty entries are accepted and skipped, this guards against
+    /// hand-constructed [`InputSigs`] but is unreachable via [`sign`](SigningSet::sign).
     pub fn apply(mut self, sigs: impl IntoIterator<Item = InputSigs>) -> Result<Self, SignError> {
         // Collect and validate all indices before mutating anything.
         // This ensures a failed apply has no partial side-effects.
@@ -418,9 +420,9 @@ impl<'a> SigningSet<'a> {
     /// Produces signatures for every input in this set.
     ///
     /// Builds a fresh [`SighashCache`] from the unsigned transaction, then signs
-    /// each input with every key `keys` yields for its `bip32_derivations`.
-    /// Inputs with no matching key are silently skipped (normal for
-    /// partial/multisig signing flows).
+    /// each input with every key `keys` yields for its derivations. Every input
+    /// in the set must produce at least one signature; otherwise
+    /// [`NotSigned`](SignError::NotSigned) is returned.
     ///
     /// ECDSA signatures honor the grind setting. Taproot signatures are not ground.
     pub fn sign<C, K>(&self, keys: &K, secp: &Secp256k1<C>) -> Result<Vec<InputSigs>, SignError>
@@ -430,9 +432,18 @@ impl<'a> SigningSet<'a> {
     {
         let mut cache = SighashCache::new(self.signer.psbt.unsigned_tx());
         let mut results = Vec::with_capacity(self.inputs.len());
+        let mut missing = Vec::new();
 
         for input in &self.inputs {
-            results.push(self.signer.sign_one(&mut cache, input, self.grind, keys, secp)?);
+            let sig = self.signer.sign_one(&mut cache, input, self.grind, keys, secp)?;
+            if sig.is_empty() {
+                missing.push(input.index);
+            }
+            results.push(sig);
+        }
+
+        if !missing.is_empty() {
+            return Err(SignError::NotSigned { indices: missing });
         }
 
         Ok(results)
@@ -575,8 +586,8 @@ pub enum TypedSigs {
 /// Signatures for one input, produced by [`SigningSet::sign`] and written into the
 /// [`Psbt`] by [`Signer::apply`].
 ///
-/// An `InputSigs` can be empty: an input whose keys the key provider holds none of produces no
-/// signatures (normal for partial/multisig signing flows).
+/// Always contains at least one signature, [`sign`](SigningSet::sign) returns
+/// [`NotSigned`](SignError::NotSigned) if any input in the set produces none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputSigs {
     /// The input index these signatures are for.
@@ -1489,19 +1500,21 @@ mod test {
     fn signing_skips_existing_taproot_signatures() {
         let secp = Secp256k1::new();
 
-        // An existing key-path signature is not replaced.
+        // Signing an input that already carries a key-path signature returns NotSigned:
+        // the signer should not include already-signed inputs in the signing set.
         let (psbt, key_map) = tr_psbt();
         let existing = bitcoin::secp256k1::schnorr::Signature::from_slice(&[1u8; 64]).unwrap();
         let mut psbt = psbt;
         psbt.inputs[0].tap_key_sig =
             Some(taproot::Signature { signature: existing, sighash_type: TapSighashType::Default });
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
-        assert!(sigs.iter().all(|input_sigs| input_sigs.is_empty()));
-        let psbt = signer.apply(sigs).unwrap().psbt();
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
+        // The original signature is preserved.
+        let psbt = signer.psbt();
         assert_eq!(psbt.inputs[0].tap_key_sig.unwrap().signature, existing);
 
-        // An existing script-path signature for a leaf is not duplicated.
+        // Similarly, a fully signed script-path input returns NotSigned.
         let (mut psbt, key_map) = tr_psbt();
         let xonly = psbt.inputs[0].tap_internal_key.unwrap();
         let leaf_hash = TapLeafHash::from_byte_array([1u8; 32]);
@@ -1511,8 +1524,8 @@ mod test {
             taproot::Signature { signature: existing, sighash_type: TapSighashType::Default },
         );
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
-        assert!(sigs.iter().all(|input_sigs| input_sigs.is_empty()));
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
     }
 
     #[test]

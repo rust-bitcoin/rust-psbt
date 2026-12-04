@@ -169,7 +169,7 @@ impl Alice {
 
     /// Signs `psbt`.
     pub fn sign(&self, psbt: Psbt) -> Result<Psbt, Box<dyn std::error::Error>> {
-        self.0.sign_ecdsa(psbt, Self::PATH)
+        self.0.sign_ecdsa(psbt, Self::PATH, [0])
     }
 
     /// Alice updates the PSBT, adding her utxo and key source.
@@ -317,11 +317,12 @@ impl Entity {
         Ok((sk.public_key(&self.secp), (fingerprint, path)))
     }
 
-    /// Signs any ECDSA inputs for which we have keys.
+    /// Signs ECDSA inputs in `indexes` for which we have keys.
     pub fn sign_ecdsa(
         &self,
         psbt: Psbt,
         derivation_path: &str,
+        indexes: impl IntoIterator<Item = usize>,
     ) -> Result<Psbt, Box<dyn std::error::Error>> {
         // Usually we'd have to check this was our input and provide the correct key.
         let path = derivation_path.parse::<DerivationPath>()?;
@@ -329,7 +330,7 @@ impl Entity {
 
         let signer = Signer::new(psbt.try_resolve()?);
         let sigs = signer
-            .signing_all_unchecked()
+            .signing_set_unchecked(indexes)
             .expect("Malformed input, cannot be signed")
             .sign(&xpriv, &self.secp)
             .expect("signing should succeed");

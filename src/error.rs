@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
+use alloc::vec::Vec;
 use core::fmt;
 
 use bitcoin::taproot::TapLeafHash;
@@ -160,6 +161,13 @@ pub enum SignError {
     /// The declared taproot internal key (tweaked with the merkle root) does not produce the
     /// output key committed to by the prevout's `scriptPubKey`.
     TaprootInternalKeyMismatch,
+    /// One or more inputs in the signing set produced no signatures. The key
+    /// provider doesn't hold keys for them, or they're already fully signed.
+    /// Remove these inputs from the signing set.
+    NotSigned {
+        /// Input indices that produced no signatures.
+        indices: Vec<usize>,
+    },
 }
 
 impl fmt::Display for SignError {
@@ -197,6 +205,8 @@ impl fmt::Display for SignError {
                 write!(f, "sighash single input has no output at the same index"),
             Self::TaprootInternalKeyMismatch =>
                 write!(f, "taproot internal key did not match the output key in the script_pubkey"),
+            Self::NotSigned { indices } =>
+                write!(f, "no signatures produced for input indices: {indices:?}"),
         }
     }
 }
@@ -228,7 +238,8 @@ impl std::error::Error for SignError {
             | Self::WitnessScriptMismatchShWsh
             | Self::SighashMismatch
             | Self::SighashSingleMissingOutput
-            | Self::TaprootInternalKeyMismatch => None,
+            | Self::TaprootInternalKeyMismatch
+            | Self::NotSigned { .. } => None,
         }
     }
 }
