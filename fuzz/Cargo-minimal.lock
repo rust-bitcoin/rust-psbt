@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "psbt-v2"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arbitrary",
  "bitcoin",
