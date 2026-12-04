@@ -312,7 +312,7 @@ impl Signer {
                         .tap_tweak(secp, psbt_input.tap_merkle_root)
                         .to_keypair();
 
-                    let (msg, sighash_type) = self.taproot_sighash(cache, input, None);
+                    let (msg, sighash_type) = self.taproot_sighash(cache, input, None)?;
                     #[cfg(feature = "rand")]
                     let signature = secp.sign_schnorr(&msg, &key_pair);
                     #[cfg(not(feature = "rand"))]
@@ -336,7 +336,7 @@ impl Signer {
                     let key_pair = Keypair::from_secret_key(secp, &sk.inner);
 
                     for lh in leaf_hashes {
-                        let (msg, sighash_type) = self.taproot_sighash(cache, input, Some(lh));
+                        let (msg, sighash_type) = self.taproot_sighash(cache, input, Some(lh))?;
 
                         #[cfg(feature = "rand")]
                         let signature = secp.sign_schnorr(&msg, &key_pair);
@@ -357,7 +357,7 @@ impl Signer {
         cache: &mut SighashCache<Transaction>,
         input: &SignableInput<'_>,
         leaf_hash: Option<TapLeafHash>,
-    ) -> (Message, TapSighashType) {
+    ) -> Result<(Message, TapSighashType), SignError> {
         let tap_ty = input
             .sighash_ty
             .taproot_hash_ty()
@@ -375,8 +375,8 @@ impl Signer {
                 .psbt
                 .inputs
                 .iter()
-                .map(|i| i.funding_utxo().expect("funding utxo present, validated in check_data"))
-                .collect();
+                .map(|i| i.funding_utxo().map_err(SignError::FundingUtxo))
+                .collect::<Result<_, _>>()?;
             Prevouts::All(&all_prevouts)
         };
 
@@ -389,7 +389,7 @@ impl Signer {
                 .taproot_key_spend_signature_hash(input.index, &prev_outs, tap_ty)
                 .expect("prevout slice is complete, input index in bounds (checked above)")
         };
-        (Message::from(sighash), tap_ty)
+        Ok((Message::from(sighash), tap_ty))
     }
 }
 
@@ -1357,7 +1357,7 @@ mod test {
         let signer = Signer::new(psbt.try_resolve().unwrap());
         let mut cache = SighashCache::new(signer.psbt.unsigned_tx());
         let input = SignableInput::new(&signer.psbt, 0).unwrap();
-        let (msg, ty) = signer.taproot_sighash(&mut cache, &input, None);
+        let (msg, ty) = signer.taproot_sighash(&mut cache, &input, None).unwrap();
 
         // Recompute independently: key-path spend over the single prevout.
         let expected = cache

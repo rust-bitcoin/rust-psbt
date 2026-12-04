@@ -14,10 +14,11 @@ use std::collections::BTreeMap;
 
 use psbt_v2::bitcoin::absolute::LockTime;
 use psbt_v2::bitcoin::bip32::KeySource;
+use psbt_v2::bitcoin::hashes::{sha256d, Hash};
 use psbt_v2::bitcoin::secp256k1::Secp256k1;
 use psbt_v2::bitcoin::transaction::Version;
 use psbt_v2::bitcoin::{
-    Amount, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut,
+    Amount, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut, Txid,
 };
 use psbt_v2::{Creator, FundingUtxoError, Input, Output, Psbt, SignError, Signer};
 
@@ -182,4 +183,43 @@ fn protected_inputs_can_be_signed() {
     assert!(!sigs[0].is_empty());
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
+}
+
+/// P2TR non-ACP sighash requires [`Prevouts::All`], every PSBT input must have funding UTXO
+/// data. A missing UTXO on an input outside the signing set must not panic; it must return
+/// a [`FundingUtxo`](SignError::FundingUtxo) error from [`sign`](SigningSet::sign).
+#[test]
+fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
+    let (keys, public_key) = user(1);
+    let xonly = public_key.inner.x_only_public_key().0;
+    let secp_verify = Secp256k1::verification_only();
+
+    // Input 0: P2TR with valid witness UTXO.
+    let tr_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2tr(&secp_verify, xonly, None),
+    };
+    let tr_funding = funding_tx(0, tr_out.clone());
+    let mut tr = Input::new(&OutPoint { txid: tr_funding.compute_txid(), vout: 0 });
+    tr.witness_utxo = Some(tr_out);
+    tr.tap_internal_key = Some(xonly);
+    tr.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
+
+    // Input 1: empty, no UTXO data at all.
+    let empty = Input::new(&OutPoint {
+        txid: Txid::from_raw_hash(sha256d::Hash::from_byte_array([0xab; 32])),
+        vout: 0,
+    });
+
+    let psbt = unsigned_psbt(vec![tr, empty]);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+
+    // signing_set succeeds: P2TR in set, so protected == true, non-witness loop skipped.
+    let secp = Secp256k1::new();
+    let set = signer.signing_set([0]).unwrap();
+    // signing must fail because input 1 has no UTXO for Prevouts::All.
+    assert_eq!(
+        set.sign(&keys, &secp).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+    );
 }
