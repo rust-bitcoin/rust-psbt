@@ -1,4 +1,8 @@
 ---
+# Runs API checks in the unprivileged pull_request context and uploads the
+# result as an artifact. A separate priviledged workflow picks it up to apply
+# labels.
+
 name: API
 
 on:
@@ -15,39 +19,19 @@ jobs:
       - uses: https://git.rust-bitcoin.org/rust-bitcoin/rust-bitcoin-maintainer-tools/actions/setup-rbmt@0ce7152ca25bb7d7892b7d0128cc6b1be4630038
       - name: Check API
         id: api-diff
-        # Exit code 2 means diffs were found; continue so we can label.
         continue-on-error: true
         run: |
           set +e
           cargo rbmt api --baseline "${{ forgejo.event.pull_request.base.sha }}"
-          echo "exit_code=$?" >> "$FORGEJO_OUTPUT"
-      - name: Toggle Label
-        env:
-          FORGEJO_API: https://git.rust-bitcoin.org/api/v1
-          TOKEN: ${{ secrets.RBMT }}
-          REPO: ${{ forgejo.repository }}
-          PR: ${{ forgejo.event.pull_request.number }}
-          EXIT_CODE: ${{ steps.api-diff.outputs.exit_code }}
-        run: |
-          case "$EXIT_CODE" in
-            2)
-              echo "API diff detected, adding 'api-diff' label"
-              curl -sS -X POST \
-                -H "Authorization: token $TOKEN" \
-                -H "Content-Type: application/json" \
-                -d '{"labels":["api-diff"]}' \
-                "$FORGEJO_API/repos/$REPO/issues/$PR/labels"
-              ;;
-            0)
-              echo "No API diff, removing 'api-diff' label"
-              curl -sS -X DELETE \
-                -H "Authorization: token $TOKEN" \
-                "$FORGEJO_API/repos/$REPO/issues/$PR/labels/api-diff"
-              ;;
-            *)
-              echo "API check exited with code $EXIT_CODE (error or leak), skipping label toggle"
-              ;;
-          esac
+          EC=$?
+          echo "exit_code=$EC" >> "$FORGEJO_OUTPUT"
+          echo "${{ forgejo.event.pull_request.number }}" > api-diff
+          echo "$EC" >> api-diff
+      - name: Upload Status
+        uses: https://data.forgejo.org/forgejo/upload-artifact@5d5d22a31266ced268874388b861e4b58bb5c2f3 # v4.3.1
+        with:
+          name: api-diff
+          path: api-diff
       - name: Surface Errors
         if: ${{ steps.api-diff.outputs.exit_code == '1' }}
         run: exit 1

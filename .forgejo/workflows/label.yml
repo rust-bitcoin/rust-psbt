@@ -1,0 +1,58 @@
+---
+# Picks up artifacts from unprivileged workflows and applies
+# or removes labels on the PR. Add new artifact handlers here.
+#
+# Runs from the default branch with write access. Never checks out
+# PR code, only interacts with the validated artifact and the API.
+
+name: Label
+
+on:
+  workflow_run:
+    workflows: ["API"]
+    types: [completed]
+
+jobs:
+  api-diff:
+    runs-on: debian-trixie
+    if: ${{ forgejo.event.workflow_run.conclusion == 'success' }}
+    steps:
+      - name: Download
+        uses: https://data.forgejo.org/forgejo/download-artifact@c850b930e6ba138125429b7e5c93fc707a7f8427 # v4.1.4
+        with:
+          name: api-diff
+          run-id: ${{ forgejo.event.workflow_run.id }}
+      - name: Label
+        env:
+          FORGEJO_API: ${{ forgejo.api_url }}
+          TOKEN: ${{ forgejo.token }}
+          REPO: ${{ forgejo.repository }}
+        run: |
+          PR=$(head -n1 api-diff)
+          EXIT_CODE=$(tail -n1 api-diff)
+
+          # Artifact comes from untrusted PR code, validate strictly.
+          if ! [[ "$PR" =~ ^[0-9]+$ && "$EXIT_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Malformed api-diff artifact"
+            exit 1
+          fi
+
+          case "$EXIT_CODE" in
+            2)
+              echo "API diff detected on PR #$PR, adding 'api-diff' label"
+              curl -sS -X POST \
+                -H "Authorization: token $TOKEN" \
+                -H "Content-Type: application/json" \
+                -d '{"labels":["api-diff"]}' \
+                "$FORGEJO_API/repos/$REPO/issues/$PR/labels"
+              ;;
+            0)
+              echo "No API diff on PR #$PR, removing 'api-diff' label"
+              curl -sS -X DELETE \
+                -H "Authorization: token $TOKEN" \
+                "$FORGEJO_API/repos/$REPO/issues/$PR/labels/api-diff"
+              ;;
+            *)
+              echo "Skipping label toggle (exit code $EXIT_CODE)"
+              ;;
+          esac
