@@ -184,32 +184,25 @@ impl TestCase {
                 let psbt =
                     base64_psbt_v0(&psbt.base64).expect("fail sign vector must be valid base64");
 
-                // The BIP-174 signer validity checks run upfront in `sign` (before any
-                // signature is produced), so signing must fail even though we hold no keys.
-                let inputs_len = psbt.inputs.len();
-                let mut signer =
+                // The BIP-174 signer validity checks run upfront — signing must fail even
+                // though we hold no keys.
+
+                let signer =
                     Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
-                let any_err = signer.session(|session| {
-                    (0..inputs_len).map(|x| session.signable_input(x)).any(|x| x.is_err())
-                });
+                let any_err = signer.signing_all().is_err();
                 assert!(any_err, "expected sign() to fail");
             }
             Task::FailStrictSign { psbt } => {
                 let psbt = base64_psbt_v0(&psbt.base64)
                     .expect("fail strict sign vector must be valid base64");
 
-                let input_len = psbt.inputs.len();
-
                 // The BIP-174 strict signer validity checks verify non-P2TR inputs provide the
-                // full tx prevout.
-                // Under strict signing, inputs with missing full tx prevout must fail while
-                // getting the signable inputs.
-                let mut signer =
+                // full tx prevout — signing must fail.
+
+                let signer =
                     Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
-                let any_err = signer.session(|session| {
-                    (0..input_len).any(|idx| session.signable_input(idx).is_err())
-                });
-                assert!(any_err, "expected signable_input() to fail");
+                let any_err = signer.signing_all().is_err();
+                assert!(any_err, "expected signing_set() to fail");
             }
             // Deserialize: the PSBT must parse successfully.
             Task::Deserialize { psbt } => match self.version {
@@ -337,13 +330,13 @@ impl TestCase {
                     key_map.insert(wif_priv.public_key(&secp), *wif_priv);
                 }
 
-                let mut signer =
+                let signer =
                     Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
-                let sigs = signer.session(|mut session| {
-                    let signable_inputs =
-                        session.signable_inputs().expect("inputs are well formed and verifiable");
-                    session.get_all(&signable_inputs, &key_map, &secp)
-                });
+                let sigs = signer
+                    .signing_all()
+                    .expect("inputs are well formed and verifiable")
+                    .sign(&key_map, &secp)
+                    .expect("signing should succeed");
                 let psbt = signer.apply(sigs).unwrap().psbt();
 
                 assert_eq!(psbt, expected_psbt);
@@ -375,12 +368,13 @@ impl TestCase {
                     key_map.insert(wif_priv.public_key(&secp), *wif_priv);
                 }
 
-                let mut signer =
+                let signer =
                     Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
-                let sigs = signer.session(|mut session| {
-                    let inputs = session.assume_checked_inputs().expect("inputs are well formed");
-                    session.get_all(&inputs, &key_map, &secp)
-                });
+                let sigs = signer
+                    .signing_all_unchecked()
+                    .expect("inputs are well formed")
+                    .sign(&key_map, &secp)
+                    .expect("signing should succeed");
                 let psbt = signer.apply(sigs).unwrap().psbt();
 
                 assert_eq!(psbt, expected_psbt);

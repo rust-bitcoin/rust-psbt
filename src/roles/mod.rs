@@ -19,8 +19,7 @@ pub use extractor::{ExtractError, Extractor};
 #[cfg(feature = "miniscript")]
 pub use finalizer::{FinalizableInput, FinalizeError, FinalizedPsbt, Finalizer, InputError};
 pub use signer::{
-    sign_all, sign_all_unchecked, sign_input, sign_input_unchecked, AllSignableInputs, GetKey,
-    GetKeyError, InputSigs, KeyRequest, SignableInput, Signer, SigningErrors, SigningKeys,
-    SigningSession, TapKeyMaterial, TypedSigs,
+    GetKey, GetKeyError, Grind, InputSigs, KeyRequest, Signer, SigningErrors, SigningKeys,
+    SigningSet, TapKeyMaterial, TypedSigs,
 };
 pub use updater::{InputPatch, OutputPatch, Updater, UpdaterPatch};

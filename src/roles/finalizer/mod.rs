@@ -237,13 +237,12 @@ mod tests {
     fn sign(psbt: Psbt) -> Psbt {
         let secp = Secp256k1::new();
         let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
-        let mut signer =
-            Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"));
-        let sigs = signer.session(|mut session| {
-            let inputs =
-                session.assume_checked_inputs().expect("test env, inputs should be well formed");
-            session.get_all(&inputs, &xpriv, &secp)
-        });
+        let signer = Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"));
+        let sigs = signer
+            .signing_all_unchecked()
+            .expect("test env, inputs should be well formed")
+            .sign(&xpriv, &secp)
+            .expect("signing should succeed");
         signer
             .apply(sigs)
             .expect("signature created in this same function, should be within bounds")

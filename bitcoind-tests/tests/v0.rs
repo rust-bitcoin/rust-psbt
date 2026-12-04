@@ -73,11 +73,12 @@ fn p2wpkh() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let mut signer = Signer::new(psbt.try_resolve()?);
-    let sigs = signer.session(|mut session| {
-        let inputs = session.assume_checked_inputs().expect("inputs are well formed");
-        session.get_all(&inputs, &xpriv, &secp)
-    });
+
+    let signer = Signer::new(psbt.try_resolve()?);
+    let sigs = signer
+        .signing_all_unchecked()
+        .expect("inputs are well formed")
+        .sign(&xpriv, &secp)?;
     let finalized = signer
         .apply(sigs)
         .unwrap()
@@ -159,11 +160,12 @@ fn p2pkh() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let mut signer = Signer::new(psbt.try_resolve()?);
-    let sigs = signer.session(|mut session| {
-        let inputs = session.assume_checked_inputs().expect("inputs are well formed");
-        session.get_all(&inputs, &xpriv, &secp)
-    });
+
+    let signer = Signer::new(psbt.try_resolve()?);
+    let sigs = signer
+        .signing_all_unchecked()
+        .expect("inputs are well formed")
+        .sign(&xpriv, &secp)?;
     let finalized = signer
         .apply(sigs)
         .unwrap()
@@ -268,11 +270,12 @@ fn multiple_inputs() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let mut signer = Signer::new(psbt.try_resolve()?);
-    let sigs = signer.session(|mut session| {
-        let inputs = session.assume_checked_inputs().expect("inputs are well formed");
-        session.get_all(&inputs, &xpriv, &secp)
-    });
+
+    let signer = Signer::new(psbt.try_resolve()?);
+    let sigs = signer
+        .signing_all_unchecked()
+        .expect("inputs are well formed")
+        .sign(&xpriv, &secp)?;
     let finalized = signer
         .apply(sigs)
         .unwrap()
@@ -357,11 +360,12 @@ fn p2sh_p2wpkh() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let mut signer = Signer::new(psbt.try_resolve()?);
-    let sigs = signer.session(|mut session| {
-        let inputs = session.assume_checked_inputs().expect("inputs are well formed");
-        session.get_all(&inputs, &xpriv, &secp)
-    });
+
+    let signer = Signer::new(psbt.try_resolve()?);
+    let sigs = signer
+        .signing_all_unchecked()
+        .expect("inputs are well formed")
+        .sign(&xpriv, &secp)?;
     let finalized = signer
         .apply(sigs)
         .unwrap()
@@ -440,11 +444,12 @@ fn no_change() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let mut signer = Signer::new(psbt.try_resolve()?);
-    let sigs = signer.session(|mut session| {
-        let inputs = session.assume_checked_inputs().expect("inputs are well formed");
-        session.get_all(&inputs, &xpriv, &secp)
-    });
+
+    let signer = Signer::new(psbt.try_resolve()?);
+    let sigs = signer
+        .signing_all_unchecked()
+        .expect("inputs are well formed")
+        .sign(&xpriv, &secp)?;
     let finalized = signer
         .apply(sigs)
         .unwrap()
@@ -548,11 +553,12 @@ fn p2wsh_2of2_multisig() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let mut signer = Signer::new(psbt.try_resolve()?);
-    let sigs = signer.session(|mut session| {
-        let inputs = session.assume_checked_inputs().expect("inputs are well formed");
-        session.get_all(&inputs, &xpriv, &secp)
-    });
+
+    let signer = Signer::new(psbt.try_resolve()?);
+    let sigs = signer
+        .signing_all_unchecked()
+        .expect("inputs are well formed")
+        .sign(&xpriv, &secp)?;
     let finalized = signer
         .apply(sigs)
         .unwrap()

@@ -20,9 +20,7 @@ use psbt_v2::bitcoin::transaction::Version;
 use psbt_v2::bitcoin::{
     Amount, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut, Witness,
 };
-use psbt_v2::{
-    sign_all, Creator, FinalizableInput, FinalizeError, Finalizer, Input, Output, Psbt, Signer,
-};
+use psbt_v2::{Creator, FinalizableInput, FinalizeError, Finalizer, Input, Output, Psbt, Signer};
 
 /// Deterministic per-user key material: the key map handed to a signing session together with
 /// the user's public key.
@@ -99,8 +97,8 @@ fn finalize_taproot_key_spend() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert!(psbt.inputs[0].tap_key_sig.is_some());
 
@@ -188,10 +186,10 @@ fn finalize_taproot_script_path() {
     let psbt = unsigned_psbt(vec![input]);
 
     // User A signs, then user B signs the same leaf on top of it.
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&a_keys, &secp)).unwrap();
-    let mut signer = signer.apply(sigs).unwrap();
-    let sigs = signer.session(sign_all(&b_keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&a_keys, &secp).unwrap();
+    let signer = signer.apply(sigs).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&b_keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert_eq!(psbt.inputs[0].tap_script_sigs.len(), 2);
 
@@ -213,8 +211,8 @@ fn finalize_inputs_does_not_validate_all_inputs() {
     let (a_keys, a_public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(a_public_key), wpkh_input(a_public_key, 1)]);
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&a_keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&a_keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
 
     let finalizer = Finalizer::new(psbt.try_resolve().unwrap()).unwrap();
@@ -238,8 +236,8 @@ fn finalizable_input_is_exported() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
 
     let finalizer = Finalizer::new(psbt.try_resolve().unwrap()).unwrap();
@@ -255,8 +253,8 @@ fn finalizable_input_rejects_finalized_input() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
     let psbt = Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap().psbt();
 
@@ -275,8 +273,8 @@ fn finalize_inputs_rejects_witness_invalid_for_the_transaction() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let mut psbt = signer.apply(sigs).unwrap().psbt();
 
     // SIGHASH_DEFAULT key-spend signatures commit to every output.
@@ -300,8 +298,8 @@ fn finalize_validates_already_finalized_inputs() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let signed = signer.apply(sigs).unwrap().psbt();
 
     let finalized = Finalizer::new(signed.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap();
@@ -325,8 +323,8 @@ fn finalize_clears_dangling_fields_on_already_finalized_input() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.session(sign_all(&keys, &secp)).unwrap();
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let signed = signer.apply(sigs).unwrap().psbt();
 
     let finalized = Finalizer::new(signed.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap();

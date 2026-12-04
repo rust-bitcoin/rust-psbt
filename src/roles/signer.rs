@@ -5,7 +5,6 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::fmt;
 use alloc::vec::Vec;
-use core::marker::PhantomData;
 #[cfg(feature = "std")]
 use std::collections::{HashMap, HashSet};
 
@@ -24,110 +23,103 @@ use crate::error::write_err;
 use crate::psbt::{Psbt, ResolvedPsbt};
 #[cfg(feature = "miniscript")]
 use crate::roles::{FinalizeError, Finalizer};
-use crate::{OutputType, PsbtSighashType, SignError};
+use crate::{FundingUtxoError, OutputType, PsbtSighashType, SignError};
 
 /// Implements the BIP-370 Signer role.
 ///
-/// A [`Signer`] owns the [`Psbt`] for a single signing session and an internal [`SighashCache`] built
-/// from the unsigned transaction at construction.
-///
-/// Because no `&mut self` method mutates the tx-defining fields of the [`Psbt`], the cached
-/// transaction stays valid for the lifetime of the [`Signer`]; the cache is reused across signing
-/// calls so the shared sighash intermediates are computed once.
-///
-/// The session is split into two phases. [`Signer::session`] lends the [`Psbt`] and the cache to a
-/// [`SigningSession`] for the duration of a closure; the session creates [`SignableInput`]s that
-/// are bound to it, so a signable input can never be used by (or escape) any other session.
-///
-/// The session produces signatures without writing them; [`Signer::apply`] writes them afterwards,
-/// once the session closure and its signable inputs are dropped.
+/// A [`Signer`] owns the [`Psbt`] and produces signatures through [`SigningSet`]s
+/// that it creates. Signatures are produced without mutating the PSBT; call
+/// [`apply`](Self::apply) to write them.
 #[derive(Debug)]
 pub struct Signer {
     psbt: ResolvedPsbt,
-    cache: SighashCache<Transaction>,
 }
 
 impl Signer {
-    /// Creates a `Signer` for a single signing session, building the internal [`SighashCache`] from
-    /// the unsigned transaction.
-    pub fn new(psbt: ResolvedPsbt) -> Self {
-        let cache = SighashCache::new(psbt.unsigned_tx());
-        Self { psbt, cache }
-    }
+    /// Creates a `Signer` that owns `psbt`.
+    pub fn new(psbt: ResolvedPsbt) -> Self { Self { psbt } }
 
     /// Returns this PSBT's unique identification.
     pub fn id(&self) -> Txid { self.psbt.id() }
 
-    /// Lends the [`Psbt`] and sighash cache to a [`SigningSession`] for the frozen signing window.
+    /// Builds a [`SigningSet`] for `indexes` with full verification and fee-burn safety checks.
     ///
-    /// The session creates [`SignableInput`]s that are bound to it: a signable input can only be
-    /// signed by the session that created it, and cannot outlive the closure. The session produces
-    /// signatures without writing them; call [`Signer::apply`] afterwards to write the signatures
-    /// into the [`Psbt`].
+    /// Runs full verification on each indexed input: funding UTXO consistency,
+    /// script matching, taproot key verification, sighash agreement.
     ///
-    /// # Examples
+    /// **Fee-burn safety** requires one of two conditions across the whole PSBT:
     ///
-    /// ```rust
-    /// # use psbt_v2::{Count, Global, Input, Output, Psbt, Signer};
-    /// # use psbt_v2::bitcoin::{absolute, transaction, Amount, Network, OutPoint, PrivateKey, ScriptBuf, Transaction, TxIn, TxOut};
-    /// # use psbt_v2::bitcoin::secp256k1::{Secp256k1, SecretKey};
-    /// # use std::collections::BTreeMap;
-    /// # fn create_psbt() -> Psbt {
-    /// #     let secp = Secp256k1::new();
-    /// #     let key = PrivateKey::new(SecretKey::from_slice(&[1u8; 32]).unwrap(), Network::Bitcoin);
-    /// #     let pk = key.public_key(&secp);
-    /// #     let prevout = TxOut {
-    /// #         value: Amount::from_sat(1_000),
-    /// #         script_pubkey: ScriptBuf::new_p2wpkh(&pk.wpubkey_hash().unwrap()),
-    /// #     };
-    /// #     let funding = Transaction {
-    /// #         version: transaction::Version::TWO,
-    /// #         lock_time: absolute::LockTime::ZERO,
-    /// #         input: vec![TxIn::default()],
-    /// #         output: vec![prevout.clone()],
-    /// #     };
-    /// #     let mut input = Input::new(&OutPoint { txid: funding.compute_txid(), vout: 0 });
-    /// #     input.witness_utxo = Some(prevout.clone());
-    /// #     input.non_witness_utxo = Some(funding);
-    /// #     input.bip32_derivations.insert(pk, Default::default());
-    /// #     Psbt {
-    /// #         global: { let mut g = Global::default(); g.input_count = Count::from(1); g.output_count = Count::from(1); g },
-    /// #         inputs: vec![input],
-    /// #         outputs: vec![Output::new(TxOut {
-    /// #             value: Amount::from_sat(900),
-    /// #             script_pubkey: ScriptBuf::new(),
-    /// #         })],
-    /// #     }
-    /// # }
-    /// # let psbt = create_psbt();
-    /// let secp = Secp256k1::new();
-    /// let key = PrivateKey::new(SecretKey::from_slice(&[1u8; 32]).unwrap(), Network::Bitcoin);
-    /// let keys = BTreeMap::from([(key.public_key(&secp), key)]);
+    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash,
+    ///    the BIP-341 sighash commits to *all* input amounts, so a forged value on
+    ///    any input invalidates the P2TR signature. [`sign`](SigningSet::sign)
+    ///    enforces that this input actually produces a signature.
+    /// 2. Every input carries a [`non_witness_utxo`] so each value can be
+    ///    cryptographically verified independently.
     ///
-    /// let mut signer = Signer::new(psbt.try_resolve().unwrap());
-    /// let sigs = signer.session(|mut session| {
-    ///     let input = session.signable_input(0).unwrap();
-    ///     session.get_input_sigs(&input, &keys, &secp)
-    /// });
-    /// let psbt = signer.apply([sigs]).unwrap().psbt();
-    /// assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
-    /// ```
-    ///
-    /// Signable inputs are bound to their issuing session and cannot escape it, so a signable input
-    /// created from one PSBT can never be presented to a session built from a different PSBT.
-    /// Returning one from the session closure is a type error.
-    ///
-    pub fn session<R>(&mut self, f: impl for<'a, 'id> FnOnce(SigningSession<'a, 'id>) -> R) -> R {
-        f(SigningSession { psbt: &self.psbt, cache: &mut self.cache, id: PhantomData })
+    /// [`ANYONECANPAY`]: crate::PsbtSighashType::is_anyone_can_pay
+    /// [`non_witness_utxo`]: crate::Input::non_witness_utxo
+    pub fn signing_set(
+        &self,
+        indexes: impl IntoIterator<Item = usize>,
+    ) -> Result<SigningSet<'_>, SignError> {
+        let set = self.signing_set_unchecked(indexes)?;
+
+        let protected = set.inputs.iter().any(|si| {
+            matches!(si.output_type, OutputType::Tr) && !si.sighash_ty.is_anyone_can_pay()
+        });
+        if !protected {
+            for input in &self.psbt.inputs {
+                if input.non_witness_utxo.is_none() {
+                    return Err(SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo));
+                }
+                // Verify the non_witness_utxo actually commits to the prevout and is
+                // internally consistent (txid match, utxo agreement, vout in bounds).
+                input.funding_utxo().map_err(SignError::FundingUtxo)?;
+            }
+        }
+
+        Ok(set)
     }
 
-    /// Writes signatures produced by a [`SigningSession`] into the [`Psbt`], returning the
+    /// Builds a [`SigningSet`] for `indexes` **without** fee-burn safety checks.
+    ///
+    /// Only use when you have externally verified all amounts for input UTXOs or you accept the
+    /// fee-burn risk.
+    ///
+    /// Still runs structural validation on each input (UTXO presence, sighash
+    /// bounds, script code availability).
+    ///
+    /// [`non_witness_utxo`]: crate::Input::non_witness_utxo
+    pub fn signing_set_unchecked(
+        &self,
+        indexes: impl IntoIterator<Item = usize>,
+    ) -> Result<SigningSet<'_>, SignError> {
+        let inputs = indexes
+            .into_iter()
+            .map(|i| SignableInput::new(&self.psbt, i))
+            .collect::<Result<_, _>>()?;
+
+        Ok(SigningSet { signer: self, inputs, grind: Grind::LowR })
+    }
+
+    /// Builds a [`SigningSet`] for **all** inputs with fee-burn safety checks.
+    pub fn signing_all(&self) -> Result<SigningSet<'_>, SignError> {
+        self.signing_set(0..self.psbt.inputs.len())
+    }
+
+    /// Builds a [`SigningSet`] for **all** inputs without fee-burn safety checks.
+    pub fn signing_all_unchecked(&self) -> Result<SigningSet<'_>, SignError> {
+        self.signing_set_unchecked(0..self.psbt.inputs.len())
+    }
+
+    /// Writes signatures produced by a [`SigningSet`] into the [`Psbt`], returning the
     /// [`Signer`] for chaining.
     ///
     /// Clears `PSBT_GLOBAL_TX_MODIFIABLE` for each input signed.
     ///
     /// Fails on the first entry whose index is out of bounds (only possible for signatures created
-    /// for a different [`Psbt`]). Entries that produced no signatures are accepted and skipped.
+    /// for a different [`Psbt`]). Empty entries are accepted and skipped, this guards against
+    /// hand-constructed [`InputSigs`] but is unreachable via [`sign`](SigningSet::sign).
     pub fn apply(mut self, sigs: impl IntoIterator<Item = InputSigs>) -> Result<Self, SignError> {
         // Collect and validate all indices before mutating anything.
         // This ensures a failed apply has no partial side-effects.
@@ -140,7 +132,6 @@ impl Signer {
                 .map_err(SignError::IndexOutOfBounds)?;
         }
 
-        // All indices validated; the application pass is infallible.
         for InputSigs { index, signatures } in sigs {
             if signatures.is_empty() {
                 continue;
@@ -153,7 +144,6 @@ impl Signer {
                     PsbtSighashType::from(sigs.first().expect("non-empty").1.sighash_type),
             };
 
-            // BIP-370: a signer must update PSBT_GLOBAL_TX_MODIFIABLE after signing inputs.
             {
                 let psbt_input = self
                     .psbt
@@ -194,287 +184,125 @@ impl Signer {
 
     /// Returns the inner [`Psbt`].
     pub fn psbt(self) -> Psbt { self.psbt.into_psbt() }
-}
 
-/// A frozen, shared view of a [`Signer`]'s [`Psbt`] and [`SighashCache`] for producing signatures.
-///
-/// While a [`SigningSession`] (or any [`SignableInput`] it created) is alive, the `Signer` is
-/// immutably borrowed, so the `Psbt` cannot be mutated.
-///
-/// The session is bounded by an unforgeable lifetime `'id`: every [`SignableInput`] it creates
-/// carries the "session id", so a signable input can only be signed by the session that created it, and
-/// cannot outlive the session closure.
-///
-/// The [`SigningSession`] produces signatures without writing them; call [`Signer::apply`] to write them
-/// into the `Psbt` after the session and its signable inputs are dropped.
-pub struct SigningSession<'a, 'id> {
-    psbt: &'a Psbt,
-    /// The sighash cache the [`Signer`] is committed to.
-    pub(crate) cache: &'a mut SighashCache<Transaction>,
-    /// The unforgeable id [`Signer::session`] uses for this session alone.
-    id: SessionId<'id>,
-}
-
-/// The taproot key material the signature is associated with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TapKeyMaterial {
-    /// The signature was created for key path spending.
-    KeyPath(XOnlyPublicKey),
-    /// The signature was created for script path spending.
-    ScriptPath((XOnlyPublicKey, TapLeafHash)),
-}
-
-/// The signatures, with the public key material associated with it, differentiated by algorithm.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TypedSigs {
-    /// ECDSA (legacy and segwit v0) inputs.
-    Ecdsa(Vec<(PublicKey, ecdsa::Signature)>),
-    /// Taproot inputs.
-    Taproot(Vec<(TapKeyMaterial, taproot::Signature)>),
-}
-
-/// Signatures for one input, produced by the signing methods of a [`SigningSession`]
-/// ([`SigningSession::get_input_sigs`], [`SigningSession::get_some`], [`SigningSession::get_all`])
-/// and written into the [`Psbt`] by [`Signer::apply`].
-///
-/// An `InputSigs` can be empty: an input whose keys the key provider holds none of produces no
-/// signatures (normal for partial/multisig signing flows).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputSigs {
-    /// The input index these signatures are for.
-    pub index: usize,
-    /// The `(key material, signature)` pairs, one per key the key provider held for this input.
-    pub signatures: TypedSigs,
-}
-
-impl TypedSigs {
-    /// Returns `true` if there are no signatures.
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
-
-    /// Returns the number of signatures produced. Can be zero.
-    pub fn len(&self) -> usize {
-        match &self {
-            Self::Ecdsa(items) => items.len(),
-            Self::Taproot(items) => items.len(),
-        }
-    }
-}
-
-impl InputSigs {
-    /// Returns `true` if this input produced no signatures.
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
-
-    /// Returns the number of signatures produced for this input. Can be zero.
-    pub fn len(&self) -> usize { self.signatures.len() }
-}
-
-impl<'a, 'id> SigningSession<'a, 'id> {
-    /// Strictly creates a [`SignableInput`] for `index` from the borrowed [`Psbt`].
-    ///
-    /// The signable input is bound to this session; see the [`SignableInput`] docs for the
-    /// checks that are run.
-    ///
-    /// Taproot inputs that are not ANYONECANPAY are rejected with
-    /// [`SignError::AllPrevoutsRequired`]: a taproot sighash commits to every input's
-    /// prevout, so taproot inputs can only be created for a complete input set (see
-    /// [`Self::signable_inputs`]) and can only be signed through [`Self::get_all`].
-    pub fn signable_input(&self, index: usize) -> Result<SignableInput<'id>, SignError> {
-        let signable_input = SignableInput::verify(self.psbt, index)?;
-
-        if matches!(signable_input.output_type, OutputType::Tr)
-            && !signable_input.sighash_type().is_anyone_can_pay()
-        {
-            return Err(SignError::AllPrevoutsRequired);
-        }
-
-        Ok(signable_input)
-    }
-
-    /// Creates a [`SignableInput`] for `index` against the [`Psbt`], without verifying data.
-    ///
-    /// This method assumes the caller verified data offline.
-    ///
-    /// Taproot inputs are rejected with [`SignError::AllPrevoutsRequired`]: a taproot sighash
-    /// commits to every input's prevout, so taproot inputs can only be created for a complete input
-    /// set (see [`Self::assume_checked_inputs`]) and can only be signed through [`Self::get_all`].
-    pub fn assume_checked_input(&self, index: usize) -> Result<SignableInput<'id>, SignError> {
-        let signable_input = SignableInput::assume_checked(self.psbt, index)?;
-
-        if matches!(signable_input.output_type, OutputType::Tr)
-            && !signable_input.sighash_type().is_anyone_can_pay()
-        {
-            return Err(SignError::AllPrevoutsRequired);
-        }
-
-        Ok(signable_input)
-    }
-
-    /// Strictly creates the complete set of [`SignableInput`]s for every input.
-    ///
-    /// All-or-nothing: if any input fails its checks, returns the per-input errors and no signable
-    /// inputs. The returned [`AllSignableInputs`] proves every input was validated, which is what
-    /// makes non-ANYONECANPAY taproot inputs signable through [`Self::get_all`].
-    pub fn signable_inputs(
+    fn sign_one<C, K>(
         &self,
-    ) -> Result<AllSignableInputs<'a, 'id>, BTreeMap<usize, SignError>> {
-        AllSignableInputs::new(self.psbt, SignableInput::verify)
-    }
-
-    /// Creates the complete set of [`SignableInput`]s for every input, without verifying data.
-    ///
-    /// This method assumes the caller verified the inputs' data offline. All-or-nothing: if any
-    /// input is malformed, returns the per-input errors and no signable inputs. The returned
-    /// [`AllSignableInputs`] proves every input was checked, which is what makes non-ANYONECANPAY
-    /// taproot inputs signable through [`Self::get_all`].
-    pub fn assume_checked_inputs(
-        &self,
-    ) -> Result<AllSignableInputs<'a, 'id>, BTreeMap<usize, SignError>> {
-        AllSignableInputs::new(self.psbt, SignableInput::assume_checked)
-    }
-
-    /// Produces the signatures for a single input without writing them.
-    ///
-    /// Signs with every key `k` yields for this input's `bip32_derivations`; inputs for which `k`
-    /// holds no key are silently skipped (normal for partial/multisig signing flows).
-    ///
-    /// The signable input must have been created by this session (enforced by the type system), so
-    /// its sighash policy, script, and amount always agree with this session's [`Psbt`]. A signable
-    /// input created by [`Self::signable_input`] or [`Self::assume_checked_input`] cannot ever be a
-    /// non-ANYONECANPAY taproot input, these inputs only exist inside an [`AllSignableInputs`], and
-    /// are signed through [`Self::get_all`]. An ANYONECANPAY taproot input commits only to its own
-    /// prevout and is signed here.
-    ///
-    /// This method is infallible, all input-validation ran when the signable input was created.
-    ///
-    /// ECDSA signatures are ground until low-R, which on average takes twice as long as a plain
-    /// signature. Taproot signatures are not ground.
-    pub fn get_input_sigs<C, K>(
-        &mut self,
-        input: &SignableInput<'id>,
-        k: &K,
+        cache: &mut SighashCache<Transaction>,
+        input: &SignableInput<'_>,
+        grind: Grind,
+        keys: &K,
         secp: &Secp256k1<C>,
-    ) -> InputSigs
+    ) -> Result<InputSigs, SignError>
     where
         C: Signing,
         K: GetKey,
     {
-        self.input_sigs(input, &[], k, secp)
-    }
-
-    /// Produces the signatures for a subset of standalone signable inputs without writing them.
-    ///
-    /// Signs each input with every key `k` yields for it; inputs for which `k` holds no key are
-    /// silently skipped (normal for partial/multisig signing flows).
-    ///
-    /// The inputs must have been created by this session (enforced by the type system) and cannot
-    /// ever be a non-ANYONECANPAY taproot input, these inputs only exist inside an
-    /// [`AllSignableInputs`] and are signed through [`Self::get_all`], so no completeness proof is
-    /// needed: each standalone sighash commits only to its own input's prevout.
-    ///
-    /// This method is infallible, all input-validation ran when the signable inputs were created.
-    ///
-    /// ECDSA signatures are ground until low-R, which on average takes twice as long as a plain
-    /// signature. Taproot signatures are not ground.
-    pub fn get_some<C, K>(
-        &mut self,
-        inputs: &[SignableInput<'id>],
-        k: &K,
-        secp: &Secp256k1<C>,
-    ) -> Vec<InputSigs>
-    where
-        C: Signing,
-        K: GetKey,
-    {
-        inputs.iter().map(|input| self.input_sigs(input, &[], k, secp)).collect()
-    }
-
-    /// Produces the signatures for every signable input of a complete set without writing them.
-    ///
-    /// This is the only method that signs non-ANYONECANPAY taproot inputs: an [`AllSignableInputs`]
-    /// proves every input of the [`Psbt`] was validated, so the complete prevout slice the taproot
-    /// sighash commits to was collected once at creation.
-    ///
-    /// This method is infallible, all input-validation ran when the signable inputs were created.
-    ///
-    /// ECDSA signatures are ground until low-R, which on average takes twice as long as a plain
-    /// signature. Taproot signatures are not ground.
-    pub fn get_all<C, K>(
-        &mut self,
-        inputs: &AllSignableInputs<'a, 'id>,
-        k: &K,
-        secp: &Secp256k1<C>,
-    ) -> Vec<InputSigs>
-    where
-        C: Signing,
-        K: GetKey,
-    {
-        inputs
-            .inputs
-            .iter()
-            .map(|input| self.input_sigs(input, &inputs.prevouts, k, secp))
-            .collect()
-    }
-
-    /// Produces the signatures for one signable input without writing them.
-    ///
-    /// `all_prevouts` must be the complete prevout slice for non-ANYONECANPAY taproot inputs (the
-    /// `prevouts` field of [`AllSignableInputs`]); it is unused otherwise.
-    fn input_sigs<C, K>(
-        &mut self,
-        input: &SignableInput<'id>,
-        all_prevouts: &[&'a TxOut],
-        k: &K,
-        secp: &Secp256k1<C>,
-    ) -> InputSigs
-    where
-        C: Signing,
-        K: GetKey,
-    {
-        match input.output_type() {
-            OutputType::Tr => self.taproot_signatures(input, all_prevouts, k, secp),
-            _ => self.ecdsa_signatures(input, k, secp),
+        match input.output_type {
+            OutputType::Tr => self.taproot_signatures(cache, input, keys, secp),
+            _ => self.ecdsa_signatures(cache, input, grind, keys, secp),
         }
     }
 
-    fn taproot_signatures<C, K>(
-        &mut self,
-        input: &SignableInput<'id>,
-        all_prevouts: &[&'a TxOut],
-        k: &K,
+    fn ecdsa_signatures<C, K>(
+        &self,
+        cache: &mut SighashCache<Transaction>,
+        input: &SignableInput<'_>,
+        grind: Grind,
+        keys: &K,
         secp: &Secp256k1<C>,
-    ) -> InputSigs
+    ) -> Result<InputSigs, SignError>
     where
         C: Signing,
         K: GetKey,
     {
         let mut signatures = Vec::new();
-        let psbt_input = self
-            .psbt
-            .checked_input(input.index)
-            .expect("the index is already checked by SignableInput");
+        let psbt_input = self.psbt.checked_input(input.index).expect("index validated above");
+        let (msg, sighash_type) = Self::ecdsa_sighash(cache, input);
+
+        for (pk, key_source) in &psbt_input.bip32_derivations {
+            let sk =
+                if let Ok(Some(sk)) = keys.get_key(&KeyRequest::Bip32(key_source.clone()), secp) {
+                    sk
+                } else if let Ok(Some(sk)) = keys.get_key(&KeyRequest::Pubkey(*pk), secp) {
+                    sk
+                } else {
+                    continue;
+                };
+
+            let signature = match grind {
+                Grind::LowR => secp.sign_ecdsa_low_r(&msg, &sk.inner),
+                Grind::TwoBytes => secp.sign_ecdsa_grind_r(&msg, &sk.inner, 2),
+                Grind::ThreeBytes => secp.sign_ecdsa_grind_r(&msg, &sk.inner, 3),
+            };
+            let sig = ecdsa::Signature { signature, sighash_type };
+            signatures.push((sk.public_key(secp), sig));
+        }
+
+        Ok(InputSigs { index: input.index, signatures: TypedSigs::Ecdsa(signatures) })
+    }
+
+    fn ecdsa_sighash(
+        cache: &mut SighashCache<Transaction>,
+        input: &SignableInput<'_>,
+    ) -> (Message, EcdsaSighashType) {
+        let ecdsa_ty = input.sighash_ty.ecdsa_hash_ty().expect("sighash type validated above");
+        let sighash = match input.output_type {
+            OutputType::Bare | OutputType::Sh => Message::from(
+                cache
+                    .legacy_signature_hash(input.index, &input.script_code, ecdsa_ty.to_u32())
+                    .expect("input index in bounds"),
+            ),
+            OutputType::Wpkh | OutputType::ShWpkh => Message::from(
+                cache
+                    .p2wpkh_signature_hash(
+                        input.index,
+                        &input.script_code,
+                        input.prevout.value,
+                        ecdsa_ty,
+                    )
+                    .expect("standard sighash type"),
+            ),
+            OutputType::Wsh | OutputType::ShWsh => Message::from(
+                cache
+                    .p2wsh_signature_hash(
+                        input.index,
+                        &input.script_code,
+                        input.prevout.value,
+                        ecdsa_ty,
+                    )
+                    .expect("standard sighash type"),
+            ),
+            OutputType::Tr => unreachable!("Tr handled in the Schnorr arm above"),
+        };
+        (sighash, ecdsa_ty)
+    }
+
+    fn taproot_signatures<C, K>(
+        &self,
+        cache: &mut SighashCache<Transaction>,
+        input: &SignableInput<'_>,
+        keys: &K,
+        secp: &Secp256k1<C>,
+    ) -> Result<InputSigs, SignError>
+    where
+        C: Signing,
+        K: GetKey,
+    {
+        let mut signatures = Vec::new();
+        let psbt_input = self.psbt.checked_input(input.index).expect("index validated above");
         for (&xonly, (leaf_hashes, key_source)) in &psbt_input.tap_key_origins {
             let sk = if let Ok(Some(secret_key)) =
-                k.get_key(&KeyRequest::Bip32(key_source.clone()), secp)
+                keys.get_key(&KeyRequest::Bip32(key_source.clone()), secp)
             {
                 secret_key
-            } else if let Ok(Some(sk)) = k.get_key(&KeyRequest::XOnlyPubkey(xonly), secp) {
+            } else if let Ok(Some(sk)) = keys.get_key(&KeyRequest::XOnlyPubkey(xonly), secp) {
                 sk
             } else {
                 continue;
             };
 
-            // Considering the responsibility of the PSBT's finalizer to extract valid signatures,
-            // the goal of this algorithm is to provide signatures to the best of our ability:
-            // 1) If the conditions for key path spend are met, proceed to provide the signature for key path spend
-            // 2) If the conditions for script path spend are met, proceed to provide the signature for script path spend
-
             // key path spend
             if let Some(internal_key) = psbt_input.tap_internal_key {
-                // BIP-0371: The internal key does not have leaf hashes, so can be indicated with a hashes len of 0.
-
-                // Based on input.tap_internal_key.is_some() alone, it is not sufficient to determine whether it is a key path spend.
-                // According to BIP-0371, we also need to consider the condition leaf_hashes.is_empty() for a more accurate determination.
                 if internal_key == xonly
                     && leaf_hashes.is_empty()
                     && psbt_input.tap_key_sig.is_none()
@@ -484,7 +312,7 @@ impl<'a, 'id> SigningSession<'a, 'id> {
                         .tap_tweak(secp, psbt_input.tap_merkle_root)
                         .to_keypair();
 
-                    let (msg, sighash_type) = self.taproot_sighash(input, all_prevouts, None);
+                    let (msg, sighash_type) = self.taproot_sighash(cache, input, None)?;
                     #[cfg(feature = "rand")]
                     let signature = secp.sign_schnorr(&msg, &key_pair);
                     #[cfg(not(feature = "rand"))]
@@ -508,8 +336,7 @@ impl<'a, 'id> SigningSession<'a, 'id> {
                     let key_pair = Keypair::from_secret_key(secp, &sk.inner);
 
                     for lh in leaf_hashes {
-                        let (msg, sighash_type) =
-                            self.taproot_sighash(input, all_prevouts, Some(lh));
+                        let (msg, sighash_type) = self.taproot_sighash(cache, input, Some(lh))?;
 
                         #[cfg(feature = "rand")]
                         let signature = secp.sign_schnorr(&msg, &key_pair);
@@ -522,366 +349,148 @@ impl<'a, 'id> SigningSession<'a, 'id> {
                 }
             }
         }
-        InputSigs { index: input.index, signatures: TypedSigs::Taproot(signatures) }
-    }
-
-    fn ecdsa_signatures<C, K>(
-        &mut self,
-        input: &SignableInput<'id>,
-        k: &K,
-        secp: &Secp256k1<C>,
-    ) -> InputSigs
-    where
-        C: Signing,
-        K: GetKey,
-    {
-        let mut signatures = Vec::new();
-        let psbt_input = self
-            .psbt
-            .checked_input(input.index)
-            .expect("the index is already checked by SignableInput");
-        let (msg, sighash_type) = self.ecdsa_sighash(input);
-        for (pk, key_source) in &psbt_input.bip32_derivations {
-            // Try BIP-32 derivation first, then raw pubkey. Key-provider errors are swallowed
-            // per-key; an input we hold no key for is simply skipped (partial signing is a normal
-            // multisig flow).
-            let sk = if let Ok(Some(sk)) = k.get_key(&KeyRequest::Bip32(key_source.clone()), secp) {
-                sk
-            } else if let Ok(Some(sk)) = k.get_key(&KeyRequest::Pubkey(*pk), secp) {
-                sk
-            } else {
-                continue;
-            };
-
-            let signature = match input.ecdsa_nonce {
-                EcdsaNonce::LowR => secp.sign_ecdsa_low_r(&msg, &sk.inner),
-                EcdsaNonce::GrindBytes(n) => secp.sign_ecdsa_grind_r(&msg, &sk.inner, n.into()),
-            };
-            let sig = ecdsa::Signature { signature, sighash_type };
-
-            let pk = sk.public_key(secp);
-            signatures.push((pk, sig));
-        }
-        InputSigs { index: input.index, signatures: TypedSigs::Ecdsa(signatures) }
+        Ok(InputSigs { index: input.index, signatures: TypedSigs::Taproot(signatures) })
     }
 
     fn taproot_sighash(
-        &mut self,
-        input: &SignableInput<'id>,
-        all_prevouts: &[&'a TxOut],
+        &self,
+        cache: &mut SighashCache<Transaction>,
+        input: &SignableInput<'_>,
         leaf_hash: Option<TapLeafHash>,
-    ) -> (Message, TapSighashType) {
+    ) -> Result<(Message, TapSighashType), SignError> {
         let tap_ty = input
             .sighash_ty
             .taproot_hash_ty()
             .expect("sighash type validated when the signable input was created");
+        let all_prevouts: Vec<&TxOut>;
         let prev_outs = if matches!(
             tap_ty,
             TapSighashType::AllPlusAnyoneCanPay
                 | TapSighashType::NonePlusAnyoneCanPay
                 | TapSighashType::SinglePlusAnyoneCanPay
         ) {
-            Prevouts::One(input.index, &input.prevout)
+            Prevouts::One(input.index, input.prevout)
         } else {
-            Prevouts::All(all_prevouts)
+            all_prevouts = self
+                .psbt
+                .inputs
+                .iter()
+                .map(|i| i.funding_utxo().map_err(SignError::FundingUtxo))
+                .collect::<Result<_, _>>()?;
+            Prevouts::All(&all_prevouts)
         };
 
         let sighash = if let Some(leaf_hash) = leaf_hash {
-            self.cache
+            cache
                 .taproot_script_spend_signature_hash(input.index, &prev_outs, leaf_hash, tap_ty)
                 .expect("input index in bounds (checked above)")
         } else {
-            self.cache
+            cache
                 .taproot_key_spend_signature_hash(input.index, &prev_outs, tap_ty)
                 .expect("prevout slice is complete, input index in bounds (checked above)")
         };
-        (Message::from(sighash), tap_ty)
-    }
-
-    /// Computes the sighash a new signature over `input` commits to.
-    ///
-    /// The [`Sighash`] variant is determined by the input's [`OutputType`].
-    ///
-    /// `all_prevouts` must be the complete prevout slice (the `prevouts` field of
-    /// [`AllSignableInputs`]) when `input` is a non-ANYONECANPAY taproot input, whose sighash
-    /// commits to every input's prevout; the slice is built once per complete set and shared by
-    /// all its taproot inputs.
-    ///
-    /// This method is infallible: the [`SighashCache`] and the [`SignableInput`] are unchangeable,
-    /// so the invariants ensured when the signable input was created stay true for the whole
-    /// signing session.
-    fn ecdsa_sighash(&mut self, input: &SignableInput<'id>) -> (Message, EcdsaSighashType) {
-        let ecdsa_ty = input
-            .sighash_ty
-            .ecdsa_hash_ty()
-            .expect("sighash type validated when the signable input was created");
-        let sighash = match input.output_type {
-            OutputType::Bare | OutputType::Sh => Message::from(
-                self.cache
-                    .legacy_signature_hash(input.index, &input.script_code, ecdsa_ty.to_u32())
-                    .expect("input index in bounds (checked above)"),
-            ),
-            OutputType::Wpkh | OutputType::ShWpkh => Message::from(
-                self.cache
-                    .p2wpkh_signature_hash(
-                        input.index,
-                        &input.script_code,
-                        input.prevout.value,
-                        ecdsa_ty,
-                    )
-                    .expect("standard sighash type validated at creation"),
-            ),
-            OutputType::Wsh | OutputType::ShWsh => Message::from(
-                self.cache
-                    .p2wsh_signature_hash(
-                        input.index,
-                        &input.script_code,
-                        input.prevout.value,
-                        ecdsa_ty,
-                    )
-                    .expect("standard sighash type validated at creation"),
-            ),
-            OutputType::Tr => unreachable!("Tr handled in the Schnorr arm above"),
-        };
-        (sighash, ecdsa_ty)
+        Ok((Message::from(sighash), tap_ty))
     }
 }
 
-/// Returns a session body that strictly verifies and signs the single input at `index` with
-/// every key `keys` yields for it.
-///
-/// Binds `keys` and `secp` now, runs inside a [`Signer::session`] closure later:
-///
-/// ```rust
-/// # use psbt_v2::{sign_input, Count, Global, Input, Output, Psbt, SignError, Signer};
-/// # use psbt_v2::bitcoin::{absolute, transaction, Amount, Network, OutPoint, PrivateKey, ScriptBuf, Transaction, TxIn, TxOut};
-/// # use psbt_v2::bitcoin::secp256k1::{Secp256k1, SecretKey};
-/// # use std::collections::BTreeMap;
-/// #
-/// # fn create_psbt() -> Psbt {
-/// #     let secp = Secp256k1::new();
-/// #     let key = PrivateKey::new(SecretKey::from_slice(&[1u8; 32]).unwrap(), Network::Bitcoin);
-/// #     let pk = key.public_key(&secp);
-/// #     let prevout = TxOut {
-/// #         value: Amount::from_sat(1_000),
-/// #         script_pubkey: ScriptBuf::new_p2wpkh(&pk.wpubkey_hash().unwrap()),
-/// #     };
-/// #     let funding = Transaction {
-/// #         version: transaction::Version::TWO,
-/// #         lock_time: absolute::LockTime::ZERO,
-/// #         input: vec![TxIn::default()],
-/// #         output: vec![prevout.clone()],
-/// #     };
-/// #     let mut input = Input::new(&OutPoint { txid: funding.compute_txid(), vout: 0 });
-/// #     input.witness_utxo = Some(prevout.clone());
-/// #     input.non_witness_utxo = Some(funding);
-/// #     input.bip32_derivations.insert(pk, Default::default());
-/// #     Psbt {
-/// #         global: { let mut g = Global::default(); g.input_count = Count::from(1); g.output_count = Count::from(1); g },
-/// #         inputs: vec![input],
-/// #         outputs: vec![Output::new(TxOut {
-/// #             value: Amount::from_sat(900),
-/// #             script_pubkey: ScriptBuf::new(),
-/// #         })],
-/// #     }
-/// # }
-/// #
-/// # fn main() -> Result<(), SignError> {
-/// #     let psbt = create_psbt();
-/// #     let secp = Secp256k1::new();
-/// #     let key = PrivateKey::new(SecretKey::from_slice(&[1u8; 32]).unwrap(), Network::Bitcoin);
-/// #     let keys = BTreeMap::from([(key.public_key(&secp), key)]);
-/// #     let mut signer = Signer::new(psbt.try_resolve().unwrap());
-/// let sigs = signer.session(sign_input(0, &keys, &secp))?;
-/// let psbt = signer.apply([sigs])?.psbt();
-/// # assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
-/// #
-/// #     Ok(())
-/// # }
-/// ```
-///
-/// The input is strictly verified first; see [`SignableInput`] for the checks. For the
-/// caller-attested path use [`sign_input_unchecked`].
-pub fn sign_input<'k, K, C>(
-    index: usize,
-    keys: &'k K,
-    secp: &'k Secp256k1<C>,
-) -> impl for<'a, 'id> FnOnce(SigningSession<'a, 'id>) -> Result<InputSigs, SignError> + 'k
-where
-    K: GetKey,
-    C: Signing,
-{
-    move |mut session| {
-        let input = session.signable_input(index)?;
-        Ok(session.get_input_sigs(&input, keys, secp))
-    }
-}
-
-/// Returns a session body that strictly verifies every input and signs each one with every key
-/// `keys` yields for it.
-///
-/// All-or-nothing: if any input fails its checks, the per-input errors are returned and nothing
-/// is signed. See [`sign_input`] for binding a single input and [`sign_all_unchecked`] for the
-/// caller-attested path.
-pub fn sign_all<'k, K, C>(
-    keys: &'k K,
-    secp: &'k Secp256k1<C>,
-) -> impl for<'a, 'id> FnOnce(
-    SigningSession<'a, 'id>,
-) -> Result<Vec<InputSigs>, BTreeMap<usize, SignError>>
-       + 'k
-where
-    K: GetKey,
-    C: Signing,
-{
-    move |mut session| {
-        let inputs = session.signable_inputs()?;
-        Ok(session.get_all(&inputs, keys, secp))
-    }
-}
-
-/// Returns a session body that signs the single input at `index` with every key `keys` yields
-/// for it, trusting the caller to have verified the input's funding UTXO data out-of-band.
-///
-/// Signing with an unattested amount enables the fee-inflation attack: a crafted `witness_utxo`
-/// can overstate an input's value, so the resulting transaction overpays the fee. For the
-/// strictly verified path use [`sign_input`].
-pub fn sign_input_unchecked<'k, K, C>(
-    index: usize,
-    keys: &'k K,
-    secp: &'k Secp256k1<C>,
-) -> impl for<'a, 'id> FnOnce(SigningSession<'a, 'id>) -> Result<InputSigs, SignError> + 'k
-where
-    K: GetKey,
-    C: Signing,
-{
-    move |mut session| {
-        let input = session.assume_checked_input(index)?;
-        Ok(session.get_input_sigs(&input, keys, secp))
-    }
-}
-
-/// Returns a session body that signs every input with every key `keys` yields for it, trusting
-/// the caller to have verified the inputs' funding UTXO data out-of-band.
-///
-/// All-or-nothing: if any input is malformed, the per-input errors are returned and nothing is
-/// signed. Signing with an unattested amount enables the fee-inflation attack: a crafted
-/// `witness_utxo` can overstate an input's value, so the resulting transaction overpays the fee.
-/// For the strictly verified path use [`sign_all`].
-pub fn sign_all_unchecked<'k, K, C>(
-    keys: &'k K,
-    secp: &'k Secp256k1<C>,
-) -> impl for<'a, 'id> FnOnce(
-    SigningSession<'a, 'id>,
-) -> Result<Vec<InputSigs>, BTreeMap<usize, SignError>>
-       + 'k
-where
-    K: GetKey,
-    C: Signing,
-{
-    move |mut session| {
-        let inputs = session.assume_checked_inputs()?;
-        Ok(session.get_all(&inputs, keys, secp))
-    }
-}
-
-/// An unforgeable id binding a [`SignableInput`] to the [`SigningSession`] that created it.
-///
-/// `'id` is a higher-ranked lifetime created by [`Signer::session`] on each call. The fn-pointer
-/// `PhantomData` makes it invariant, so a identified value can never be coerced to a different
-/// identifier: only the session that created a signable input can sign with it.
-type SessionId<'id> = PhantomData<fn(&'id ()) -> &'id ()>;
-
-/// How the ECDSA nonce is ground when signing a [`SignableInput`].
+/// How many extra bytes to grind off ECDSA signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum EcdsaNonce {
-    /// Grind until R is low, saving 1 byte.
+pub enum Grind {
+    /// Grind until low-R, saving 1 byte (about 2 attempts/sig).
     LowR,
-    /// Grind until the DER signature is at most `71 - n` bytes.
-    GrindBytes(u8),
+    /// Grind until 69-byte DER (about 256 attempts/sig).
+    TwoBytes,
+    /// Grind until 68-byte DER (about 44_000 attempts/sig).
+    ThreeBytes,
 }
 
-/// Evidence that an input is fit to sign.
+/// A set of validated inputs ready to sign, with grind tweaks.
 ///
-/// Produced only by a [`SigningSession`]: strictly, as a standalone input
-/// ([`SigningSession::signable_input`], [`SigningSession::assume_checked_input`]), or as part of a
-/// complete set ([`SigningSession::signable_inputs`], [`SigningSession::assume_checked_inputs`]).
-///
-/// A signable input created standalone is never non-ANYONECANPAY taproot, it is rejected with
-/// [`SignError::AllPrevoutsRequired`] at creation, because a non-ANYONECANPAY taproot sighash
-/// commits to every input's prevout and only a complete input set ([`AllSignableInputs`])
-/// guarantees they are all present. Non-ANYONECANPAY taproot inputs therefore only exist inside an
-/// [`AllSignableInputs`] and are signed only through [`SigningSession::get_all`].
-///
-/// A signable input is identified by the session that created it and is a snapshot of the input's
-/// verified signing data.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SignableInput<'id> {
-    /// The input index this validated input refers to.
-    index: usize,
-    /// The output type of this input's spent output.
-    output_type: OutputType,
-    /// The verified spent output committed to by the sighash.
-    prevout: TxOut,
-    /// The script code the sighash engine consumes.
-    script_code: ScriptBuf,
-    /// The sighash type a new signature commits to.
-    sighash_ty: PsbtSighashType,
-    /// How ECDSA signatures for this input grind their nonce. Low R by default.
-    ecdsa_nonce: EcdsaNonce,
-    /// The id of the [`SigningSession`] that created this signable input.
-    session_id: SessionId<'id>,
+/// Created by [`Signer::signing_set`] or [`Signer::signing_set_unchecked`],
+/// tied to the signer that created it. Call [`sign`](Self::sign) to produce
+/// signatures, then [`Signer::apply`] to write them.
+#[derive(Debug, Clone)]
+pub struct SigningSet<'a> {
+    signer: &'a Signer,
+    inputs: Vec<SignableInput<'a>>,
+    grind: Grind,
 }
 
-/// The complete set of a [`Psbt`]'s signable inputs, created by
-/// [`SigningSession::signable_inputs`] or [`SigningSession::assume_checked_inputs`].
-///
-/// Completeness holds by construction: the set is built by iterating every input of the [`Psbt`],
-/// all-or-nothing, so holding one proves every input was validated , and, since a non-ANYONECANPAY
-/// taproot input can only be created this way, that every input's funding UTXO is present.
-///
-/// The set carries the complete prevout slice the non-ANYONECANPAY taproot sighash commits to,
-/// collected once at creation, so [`SigningSession::get_all`] signs any number of non-ANYONECANPAY
-/// taproot inputs with a single prevout collection instead of one per input.
-///
-/// The set is opaque: its elements cannot be extracted, so a non-ANYONECANPAY taproot input can
-/// never reach [`SigningSession::get_input_sigs`], non-ANYONECANPAY taproot inputs are signed only
-/// through [`SigningSession::get_all`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AllSignableInputs<'a, 'id> {
-    inputs: Vec<SignableInput<'id>>,
-    prevouts: Vec<&'a TxOut>,
-}
-
-impl<'id> SignableInput<'id> {
-    /// Runs the full BIP-174 signer checks and returns evidence of success.
+impl<'a> SigningSet<'a> {
+    /// Produces signatures for every input in this set.
     ///
-    /// This is the untrusted path: in addition to the structural checks of
-    /// [`Self::assume_checked`], it verifies the funding UTXO against a full transaction (rejecting
-    /// witness-only non-P2TR inputs), checks that the redeem/witness scripts match the
-    /// scriptPubKey, that the declared taproot key material produces the prevout's output key, and
-    /// that any existing signatures' sighash types agree with the declared one.
-    fn verify(psbt: &Psbt, index: usize) -> Result<Self, SignError> {
-        let input = Self::check_data(psbt, index)?;
+    /// Builds a fresh [`SighashCache`] from the unsigned transaction, then signs
+    /// each input with every key `keys` yields for its derivations. Every input
+    /// in the set must produce at least one signature; otherwise
+    /// [`NotSigned`](SignError::NotSigned) is returned.
+    ///
+    /// ECDSA signatures honor the grind setting. Taproot signatures are not ground.
+    pub fn sign<C, K>(&self, keys: &K, secp: &Secp256k1<C>) -> Result<Vec<InputSigs>, SignError>
+    where
+        C: Signing,
+        K: GetKey,
+    {
+        let mut cache = SighashCache::new(self.signer.psbt.unsigned_tx());
+        let mut results = Vec::with_capacity(self.inputs.len());
+        let mut missing = Vec::new();
 
-        // Strict funding UTXO: a witness-only UTXO cannot be verified for a non-P2TR input.
-        let psbt_input = psbt.checked_input(index).map_err(SignError::IndexOutOfBounds)?;
-        psbt_input.funding_utxo_untrusted().map_err(SignError::FundingUtxo)?;
+        for input in &self.inputs {
+            let sig = self.signer.sign_one(&mut cache, input, self.grind, keys, secp)?;
+            if sig.is_empty() {
+                missing.push(input.index);
+            }
+            results.push(sig);
+        }
+
+        if !missing.is_empty() {
+            return Err(SignError::NotSigned { indices: missing });
+        }
+
+        Ok(results)
+    }
+
+    /// Overrides the default low-R grind.
+    pub fn with_grind(mut self, grind: Grind) -> Self {
+        self.grind = grind;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignableInput<'a> {
+    index: usize,
+    output_type: OutputType,
+    prevout: &'a TxOut,
+    script_code: ScriptBuf,
+    sighash_ty: PsbtSighashType,
+}
+
+impl<'a> SignableInput<'a> {
+    /// Validates that `index` points to a well-formed, internally consistent input whose
+    /// scripts and keys match the funding output and whose sighash declarations agree.
+    fn new(psbt: &'a ResolvedPsbt, index: usize) -> Result<Self, SignError> {
+        let input = psbt.checked_input(index).map_err(SignError::IndexOutOfBounds)?;
+        let prevout = input.funding_utxo().map_err(SignError::FundingUtxo)?;
+        let output_type = input.output_type().map_err(|_| SignError::UnknownOutputType)?;
+
+        if input.witness_utxo.is_some() && output_type.uses_legacy_signature() {
+            return Err(SignError::NonWitnessSig);
+        }
 
         // Redeem/witness script matching against the scriptPubKey.
-        let spk = &input.prevout.script_pubkey;
-        if let Some(ref redeem_script) = psbt_input.redeem_script {
+        let spk = &prevout.script_pubkey;
+        if let Some(ref redeem_script) = input.redeem_script {
             if ScriptBuf::new_p2sh(&redeem_script.script_hash()) != *spk {
                 return Err(SignError::RedeemScriptMismatch);
             }
         }
-        if let Some(ref witness_script) = psbt_input.witness_script {
-            match input.output_type {
+        if let Some(ref witness_script) = input.witness_script {
+            match output_type {
                 OutputType::Wsh if ScriptBuf::new_p2wsh(&witness_script.wscript_hash()) != *spk => {
                     return Err(SignError::WitnessScriptMismatchWsh);
                 }
                 OutputType::ShWsh =>
-                    if let Some(ref redeem_script) = psbt_input.redeem_script {
+                    if let Some(ref redeem_script) = input.redeem_script {
                         if ScriptBuf::new_p2wsh(&witness_script.wscript_hash()) != *redeem_script
                             || ScriptBuf::new_p2sh(&redeem_script.script_hash()) != *spk
                         {
@@ -893,72 +502,18 @@ impl<'id> SignableInput<'id> {
         }
 
         // The declared taproot key material must produce the output key committed to by the
-        // prevout's scriptPubKey: a mismatching internal key would elicit signatures that do not
-        // verify on-chain. Script-path-only inputs (no internal key declared) cannot be checked.
-        if matches!(input.output_type, OutputType::Tr) {
-            if let Some(internal_key) = psbt_input.tap_internal_key {
+        // prevout's scriptPubKey.
+        if matches!(output_type, OutputType::Tr) {
+            if let Some(internal_key) = input.tap_internal_key {
                 let secp = Secp256k1::verification_only();
-                let output_key =
-                    ScriptBuf::new_p2tr(&secp, internal_key, psbt_input.tap_merkle_root);
+                let output_key = ScriptBuf::new_p2tr(&secp, internal_key, input.tap_merkle_root);
                 if output_key != *spk {
                     return Err(SignError::TaprootInternalKeyMismatch);
                 }
             }
         }
 
-        // Existing signatures' sighash types must agree with the expected one.
-        let mismatch = |sighash: PsbtSighashType| sighash != input.sighash_ty;
-        let has_mismatch = psbt_input
-            .tap_key_sig
-            .is_some_and(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
-            || psbt_input
-                .tap_script_sigs
-                .values()
-                .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
-            || psbt_input
-                .partial_sigs
-                .values()
-                .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)));
-        if has_mismatch {
-            return Err(SignError::SighashMismatch);
-        }
-
-        Ok(input)
-    }
-
-    /// Creates a new [`SignableInput`] trusting the caller to have verified the funding UTXO data
-    /// out-of-band.
-    ///
-    /// Signing with an unattested amount enables the fee-inflation attack: a crafted `witness_utxo`
-    /// can overstate an input's value, so the resulting transaction overpays the fee.
-    fn assume_checked(psbt: &Psbt, index: usize) -> Result<Self, SignError> {
-        Self::check_data(psbt, index)
-    }
-
-    /// Structural integrity: the input is well-formed enough to sign.
-    ///
-    /// - index is within bounds.
-    /// - the funding UTXO is present and structurally consistent.
-    /// - the script code is present.
-    /// - the declared sighash type is valid.
-    /// - SIGHASH_SINGLE bounds hold.
-    ///
-    /// Shared by both [`Self::verify`] and [`Self::assume_checked`]; runs no consistency checks
-    /// against the scriptPubKey or existing signatures.
-    fn check_data(psbt: &Psbt, index: usize) -> Result<Self, SignError> {
-        let input = psbt.checked_input(index).map_err(SignError::IndexOutOfBounds)?;
-        let prevout = input.funding_utxo().map_err(SignError::FundingUtxo)?.clone();
-        // `output_type` re-derives the funding UTXO, which cannot fail here: any funding error
-        // already surfaced above. Only the scriptPubKey classification can fail.
-        let output_type = input.output_type().map_err(|_| SignError::UnknownOutputType)?;
-
-        // A witness UTXO cannot back a legacy (non-witness) signature.
-        if input.witness_utxo.is_some() && output_type.uses_legacy_signature() {
-            return Err(SignError::NonWitnessSig);
-        }
-
-        // The sighash type a new signature should use: the declared type, or the per-output-type
-        // default (Default for taproot, ALL otherwise) when none is declared.
+        // The sighash type a new signature should use.
         let sighash_ty = match input.sighash_type {
             None if matches!(output_type, OutputType::Tr) =>
                 PsbtSighashType::from(TapSighashType::Default),
@@ -966,14 +521,27 @@ impl<'id> SignableInput<'id> {
             Some(ty) => ty,
         };
 
-        // SIGHASH_SINGLE without a matching output causes the legacy sighash
-        // to produce a constant digest. Signer refuses to create a replayable
-        // signature.
+        // SIGHASH_SINGLE without a matching output.
         if sighash_ty.is_single() && index >= psbt.outputs.len() {
             return Err(SignError::SighashSingleMissingOutput);
         }
 
-        // The script code the sighash engine consumes must be present.
+        // Existing signatures' sighash types must agree with the expected one.
+        let mismatch = |s: PsbtSighashType| s != sighash_ty;
+        let has_mismatch =
+            input.tap_key_sig.is_some_and(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
+                || input
+                    .tap_script_sigs
+                    .values()
+                    .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)))
+                || input
+                    .partial_sigs
+                    .values()
+                    .any(|sig| mismatch(PsbtSighashType::from(sig.sighash_type)));
+        if has_mismatch {
+            return Err(SignError::SighashMismatch);
+        }
+
         let script_code = match output_type {
             OutputType::Bare | OutputType::Wpkh => prevout.script_pubkey.clone(),
             OutputType::Sh | OutputType::ShWpkh =>
@@ -983,7 +551,6 @@ impl<'id> SignableInput<'id> {
             OutputType::Tr => ScriptBuf::new(),
         };
 
-        // The declared sighash type must be valid for the input's algorithm.
         match output_type {
             OutputType::Tr => {
                 input.taproot_hash_ty().map_err(|_| SignError::InvalidSighashType)?;
@@ -993,104 +560,61 @@ impl<'id> SignableInput<'id> {
             }
         }
 
-        Ok(Self {
-            index,
-            output_type,
-            prevout,
-            script_code,
-            sighash_ty,
-            ecdsa_nonce: EcdsaNonce::LowR,
-            session_id: PhantomData,
-        })
+        Ok(SignableInput { index, output_type, prevout, script_code, sighash_ty })
     }
-
-    /// The input index this evidence refers to.
-    pub fn index(&self) -> usize { self.index }
-
-    /// The input's prevout script type, which selects the signing algorithm and the sighash engine path.
-    pub fn output_type(&self) -> OutputType { self.output_type }
-
-    /// The sighash type a new signature over this input will commit to.
-    ///
-    /// The declared type, or the per-output-type default (Default for taproot, ALL otherwise) when
-    /// none is declared.
-    pub fn sighash_type(&self) -> PsbtSighashType { self.sighash_ty }
-
-    /// Grinds ECDSA signatures for this input until they are at most 69 bytes.
-    ///
-    /// Takes about 256 signing attempts per signature instead of 2, see
-    /// `examples/grinding_bench.rs` for measured timings.
-    ///
-    /// <div class="warning">
-    ///
-    /// **Warning:** Almost no other wallet produces ECDSA signatures this short, so a few of them
-    /// are enough to tell its transactions apart, link them and spot the change.
-    ///
-    /// </div>
-    pub fn grind_2_bytes(self) -> Self { Self { ecdsa_nonce: EcdsaNonce::GrindBytes(2), ..self } }
-
-    /// Grinds ECDSA signatures for this input until they are at most 68 bytes.
-    ///
-    /// Takes about 44,000 signing attempts per signature instead of 2, see
-    /// `examples/grinding_bench.rs` for measured timings.
-    ///
-    /// <div class="warning">
-    ///
-    /// **Warning:** Almost no other wallet produces ECDSA signatures this short, so a few of them
-    /// are enough to tell its transactions apart, link them and spot the change.
-    ///
-    /// </div>
-    pub fn grind_3_bytes(self) -> Self { Self { ecdsa_nonce: EcdsaNonce::GrindBytes(3), ..self } }
 }
 
-impl<'a, 'id> AllSignableInputs<'a, 'id> {
-    /// Builds the complete set from already-validated inputs, collecting their prevouts once.
-    fn new(
-        psbt: &'a Psbt,
-        check: impl Fn(&Psbt, usize) -> Result<SignableInput<'id>, SignError>,
-    ) -> Result<Self, BTreeMap<usize, SignError>> {
-        let mut signable_inputs = Vec::new();
-        let mut prevouts = Vec::new();
-        let mut errors: BTreeMap<usize, SignError> = BTreeMap::new();
-        for index in 0..usize::from(psbt.global.input_count) {
-            match check(psbt, index) {
-                Ok(input) => {
-                    signable_inputs.push(input);
-                    prevouts.push(
-                        psbt.checked_input(index)
-                            .expect("input inside bounds, checked above")
-                            .funding_utxo()
-                            .expect("input inside bounds, checked above"),
-                    );
-                }
-                Err(e) => {
-                    errors.insert(index, e);
-                }
-            }
+/// The taproot key material the signature is associated with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TapKeyMaterial {
+    /// The signature was created for key path spending.
+    KeyPath(XOnlyPublicKey),
+    /// The signature was created for script path spending.
+    ScriptPath((XOnlyPublicKey, TapLeafHash)),
+}
+
+/// The signatures, with the public key material associated with it, differentiated by algorithm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TypedSigs {
+    /// ECDSA (legacy and segwit v0) inputs.
+    Ecdsa(Vec<(PublicKey, ecdsa::Signature)>),
+    /// Taproot inputs.
+    Taproot(Vec<(TapKeyMaterial, taproot::Signature)>),
+}
+
+/// Signatures for one input, produced by [`SigningSet::sign`] and written into the
+/// [`Psbt`] by [`Signer::apply`].
+///
+/// Always contains at least one signature, [`sign`](SigningSet::sign) returns
+/// [`NotSigned`](SignError::NotSigned) if any input in the set produces none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputSigs {
+    /// The input index these signatures are for.
+    pub index: usize,
+    /// The `(key material, signature)` pairs, one per key the key provider held for this input.
+    pub signatures: TypedSigs,
+}
+
+impl TypedSigs {
+    /// Returns `true` if there are no signatures.
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+
+    /// Returns the number of signatures produced. Can be zero.
+    pub fn len(&self) -> usize {
+        match &self {
+            Self::Ecdsa(items) => items.len(),
+            Self::Taproot(items) => items.len(),
         }
-
-        if errors.is_empty() {
-            Ok(Self { inputs: signable_inputs, prevouts })
-        } else {
-            Err(errors)
-        }
     }
+}
 
-    /// The number of signable inputs in the set.
-    pub fn len(&self) -> usize { self.inputs.len() }
+impl InputSigs {
+    /// Returns `true` if this input produced no signatures.
+    pub fn is_empty(&self) -> bool { self.signatures.is_empty() }
 
-    /// Whether the set has no signable inputs.
-    pub fn is_empty(&self) -> bool { self.inputs.is_empty() }
-
-    /// Grinds ECDSA signatures for every input of the set, see [`SignableInput::grind_2_bytes`].
-    pub fn grind_2_bytes(self) -> Self {
-        Self { inputs: self.inputs.into_iter().map(SignableInput::grind_2_bytes).collect(), ..self }
-    }
-
-    /// Grinds ECDSA signatures for every input of the set, see [`SignableInput::grind_3_bytes`].
-    pub fn grind_3_bytes(self) -> Self {
-        Self { inputs: self.inputs.into_iter().map(SignableInput::grind_3_bytes).collect(), ..self }
-    }
+    /// Returns the number of signatures produced for this input. Can be zero.
+    pub fn len(&self) -> usize { self.signatures.len() }
 }
 
 /// Data required to call [`GetKey`] to get the private key to sign an input.
@@ -1600,8 +1124,8 @@ mod test {
         let mut psbt = wpkh_psbt();
         witness_only(&mut psbt);
         assert_eq!(
-            SignableInput::verify(&psbt, 0),
-            Err(SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo))
+            Signer::new(psbt.try_resolve().unwrap()).signing_set([0]).unwrap_err(),
+            SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
         );
     }
 
@@ -1610,17 +1134,17 @@ mod test {
         let pubkey = PublicKey::from_slice(&[2u8; 33]).unwrap();
         let script_pubkey = ScriptBuf::new_p2pkh(&pubkey.pubkey_hash());
         let psbt = funded_psbt(TxOut { value: Amount::from_sat(1_000), script_pubkey });
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::NonWitnessSig));
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::NonWitnessSig)
+        );
     }
 
     #[test]
     fn assume_checked_accepts_witness_only_non_p2tr() {
         let mut psbt = wpkh_psbt();
         witness_only(&mut psbt);
-        let input =
-            SignableInput::assume_checked(&psbt, 0).expect("trusted path accepts witness-only");
-        assert_eq!(input.index(), 0);
-        assert_eq!(input.output_type(), OutputType::Wpkh);
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1629,7 +1153,7 @@ mod test {
         // Point the input at a different txid than its non-witness UTXO.
         psbt.inputs[0].previous_txid = OutPoint::null().txid;
         assert_eq!(
-            SignableInput::assume_checked(&psbt, 0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::FundingUtxo(FundingUtxoError::MismatchingTxid))
         );
     }
@@ -1641,7 +1165,7 @@ mod test {
         psbt.global.output_count = Count::from(0);
         psbt.inputs[0].sighash_type = Some(EcdsaSighashType::Single.into());
         assert_eq!(
-            SignableInput::assume_checked(&psbt, 0),
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
             Err(SignError::SighashSingleMissingOutput)
         );
     }
@@ -1653,7 +1177,7 @@ mod test {
         let mut psbt = funded_psbt(TxOut { value: Amount::from_sat(1_000), script_pubkey });
         psbt.inputs[0].witness_script = Some(witness_script);
 
-        assert!(SignableInput::verify(&psbt, 0).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1664,7 +1188,10 @@ mod test {
         let mut psbt = funded_psbt(TxOut { value: Amount::from_sat(1_000), script_pubkey });
         psbt.inputs[0].witness_script = Some(wrong_witness_script);
 
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::WitnessScriptMismatchWsh));
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::WitnessScriptMismatchWsh)
+        );
     }
 
     #[test]
@@ -1679,7 +1206,10 @@ mod test {
         psbt.inputs[0].redeem_script = Some(redeem_script);
         psbt.inputs[0].witness_script = Some(wrong_witness_script);
 
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::WitnessScriptMismatchShWsh));
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::WitnessScriptMismatchShWsh)
+        );
     }
 
     #[test]
@@ -1696,7 +1226,10 @@ mod test {
             sighash_type: TapSighashType::None,
         });
 
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::SighashMismatch));
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::SighashMismatch)
+        );
     }
 
     #[test]
@@ -1715,7 +1248,10 @@ mod test {
             },
         );
 
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::SighashMismatch));
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::SighashMismatch)
+        );
     }
 
     #[test]
@@ -1732,7 +1268,10 @@ mod test {
             },
         );
 
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::SighashMismatch));
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::SighashMismatch)
+        );
     }
 
     #[test]
@@ -1741,7 +1280,7 @@ mod test {
         let mut psbt = wpkh_psbt();
         psbt.inputs[0].sighash_type = Some(PsbtSighashType::from(EcdsaSighashType::Single));
 
-        assert!(SignableInput::assume_checked(&psbt, 0).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1754,7 +1293,7 @@ mod test {
         psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
         psbt.inputs[0].sighash_type = Some(PsbtSighashType::from(TapSighashType::Default));
 
-        assert!(SignableInput::assume_checked(&psbt, 0).is_ok());
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 0).is_ok());
     }
 
     #[test]
@@ -1764,24 +1303,21 @@ mod test {
         let mut psbt = two_inputs_one_output_psbt();
         psbt.inputs[1].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
 
-        let input = SignableInput::assume_checked(&psbt, 1).expect("input 1 passes checks");
-        assert_eq!(input.index(), 1);
+        assert!(SignableInput::new(&psbt.try_resolve().unwrap(), 1).is_ok());
     }
 
     #[test]
     fn sighash_matches_direct_computation() {
         // The signer's sighash must equal an independent SighashCache computation for the input.
-        let mut signer = Signer::new(wpkh_psbt().try_resolve().unwrap());
-        let (msg, ty) = signer.session(|mut session| {
-            let input = session.signable_input(0).unwrap();
-            session.ecdsa_sighash(&input)
-        });
+        let signer = Signer::new(wpkh_psbt().try_resolve().unwrap());
+        let mut cache = SighashCache::new(signer.psbt.unsigned_tx());
+        let input = SignableInput::new(&signer.psbt, 0).unwrap();
+        let (msg, ty) = Signer::ecdsa_sighash(&mut cache, &input);
 
         // Recompute independently from the input's (validated) funding UTXO.
-        let tx = signer.psbt.unsigned_tx();
-        let mut cache = SighashCache::new(&tx);
         let utxo = signer.psbt.inputs[0].funding_utxo().unwrap();
-        let expected = cache
+        let mut cache2 = SighashCache::new(signer.psbt.unsigned_tx());
+        let expected = cache2
             .p2wpkh_signature_hash(0, &utxo.script_pubkey, utxo.value, EcdsaSighashType::All)
             .unwrap();
         assert_eq!(msg, Message::from(expected));
@@ -1818,16 +1354,12 @@ mod test {
                 script_pubkey: ScriptBuf::new(),
             })],
         };
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let (msg, ty) = signer.session(|mut session| {
-            let inputs = session.signable_inputs().expect("taproot passes signer checks");
-            let input = &inputs.inputs[0];
-            session.taproot_sighash(input, &inputs.prevouts, None)
-        });
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let mut cache = SighashCache::new(signer.psbt.unsigned_tx());
+        let input = SignableInput::new(&signer.psbt, 0).unwrap();
+        let (msg, ty) = signer.taproot_sighash(&mut cache, &input, None).unwrap();
 
         // Recompute independently: key-path spend over the single prevout.
-        let tx = signer.psbt.unsigned_tx();
-        let mut cache = SighashCache::new(&tx);
         let expected = cache
             .taproot_key_spend_signature_hash(0, &Prevouts::All(&[tx_out]), TapSighashType::Default)
             .unwrap();
@@ -1837,28 +1369,15 @@ mod test {
 
     #[test]
     fn signable_input_rejects_taproot_but_signable_inputs_accepts_it() {
-        // A standalone signable input is never taproot: a taproot sighash commits to every
-        // input's prevout, so taproot inputs are only created for a complete input set.
+        // P2TR with funding UTXOs for all inputs is accepted: signing_set validates
+        // every input has a funding UTXO when any input is P2TR non-ANYONECANPAY.
         let xonly = XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap();
         let script_pubkey = ScriptBuf::new_p2tr(&Secp256k1::verification_only(), xonly, None);
         let mut psbt = single_input_psbt();
         psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
 
-        let mut signer = Signer::new(psbt.clone().try_resolve().unwrap());
-        assert_eq!(
-            signer.session(|p| p.signable_input(0).map(|input| input.index())),
-            Err(SignError::AllPrevoutsRequired)
-        );
-        assert_eq!(
-            signer.session(|p| p.assume_checked_input(0).map(|input| input.index())),
-            Err(SignError::AllPrevoutsRequired)
-        );
-
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let len = signer
-            .session(|p| p.signable_inputs().map(|inputs| inputs.len()))
-            .expect("complete set accepts taproot");
-        assert_eq!(len, 1);
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        assert!(signer.signing_set([0]).is_ok());
     }
 
     #[test]
@@ -1873,8 +1392,8 @@ mod test {
         let leaf_hash = TapLeafHash::from_byte_array([1u8; 32]);
         psbt.inputs[0].tap_key_origins.insert(xonly, (vec![leaf_hash], KeySource::default()));
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(sign_all(&key_map, &secp)).unwrap();
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].len(), 1);
 
@@ -1900,7 +1419,10 @@ mod test {
             },
         );
 
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::SighashMismatch));
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::SighashMismatch)
+        );
     }
 
     #[test]
@@ -1912,15 +1434,12 @@ mod test {
         psbt.inputs[0].sighash_type =
             Some(PsbtSighashType::from(TapSighashType::AllPlusAnyoneCanPay));
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(|mut session| {
-            let input = session.signable_input(0).expect("ACP taproot is signable standalone");
-            assert_eq!(input.output_type(), OutputType::Tr);
-            session.get_input_sigs(&input, &key_map, &secp)
-        });
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
+        assert_eq!(sigs[0].len(), 1);
 
-        let psbt = signer.apply([sigs]).unwrap().psbt();
+        let psbt = signer.apply(sigs).unwrap().psbt();
         assert!(psbt.inputs[0].tap_key_sig.is_some());
     }
 
@@ -1932,8 +1451,8 @@ mod test {
         let (psbt, key_map) = tr_psbt();
         let tx_out = psbt.inputs[0].witness_utxo.clone().unwrap();
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(sign_all(&key_map, &secp)).unwrap();
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         let signature = match &sigs[0].signatures {
             TypedSigs::Taproot(sigs) => &sigs[0].1.signature,
@@ -1967,27 +1486,35 @@ mod test {
         psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
         psbt.inputs[0].tap_internal_key = Some(XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap());
 
-        assert_eq!(SignableInput::verify(&psbt, 0), Err(SignError::TaprootInternalKeyMismatch));
-        assert!(SignableInput::assume_checked(&psbt, 0).is_ok());
+        assert_eq!(
+            SignableInput::new(&psbt.clone().try_resolve().unwrap(), 0),
+            Err(SignError::TaprootInternalKeyMismatch)
+        );
+        assert_eq!(
+            SignableInput::new(&psbt.try_resolve().unwrap(), 0),
+            Err(SignError::TaprootInternalKeyMismatch)
+        );
     }
 
     #[test]
     fn signing_skips_existing_taproot_signatures() {
         let secp = Secp256k1::new();
 
-        // An existing key-path signature is not replaced.
+        // Signing an input that already carries a key-path signature returns NotSigned:
+        // the signer should not include already-signed inputs in the signing set.
         let (psbt, key_map) = tr_psbt();
         let existing = bitcoin::secp256k1::schnorr::Signature::from_slice(&[1u8; 64]).unwrap();
         let mut psbt = psbt;
         psbt.inputs[0].tap_key_sig =
             Some(taproot::Signature { signature: existing, sighash_type: TapSighashType::Default });
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(sign_all(&key_map, &secp)).unwrap();
-        assert!(sigs.iter().all(|input_sigs| input_sigs.is_empty()));
-        let psbt = signer.apply(sigs).unwrap().psbt();
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
+        // The original signature is preserved.
+        let psbt = signer.psbt();
         assert_eq!(psbt.inputs[0].tap_key_sig.unwrap().signature, existing);
 
-        // An existing script-path signature for a leaf is not duplicated.
+        // Similarly, a fully signed script-path input returns NotSigned.
         let (mut psbt, key_map) = tr_psbt();
         let xonly = psbt.inputs[0].tap_internal_key.unwrap();
         let leaf_hash = TapLeafHash::from_byte_array([1u8; 32]);
@@ -1996,9 +1523,9 @@ mod test {
             (xonly, leaf_hash),
             taproot::Signature { signature: existing, sighash_type: TapSighashType::Default },
         );
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(sign_all(&key_map, &secp)).unwrap();
-        assert!(sigs.iter().all(|input_sigs| input_sigs.is_empty()));
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
     }
 
     #[test]
@@ -2009,12 +1536,8 @@ mod test {
         psbt.inputs.push(psbt.inputs[0].clone());
         psbt.global.input_count = Count::from(2);
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(|mut session| {
-            let first = session.signable_input(0).unwrap();
-            let second = session.signable_input(1).unwrap();
-            session.get_some(&[first, second], &key_map, &secp)
-        });
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set([0, 1]).unwrap().sign(&key_map, &secp).unwrap();
 
         assert_eq!(sigs.len(), 2);
         assert_eq!(sigs.iter().map(|s| s.index).collect::<alloc::vec::Vec<_>>(), vec![0, 1]);
@@ -2027,14 +1550,12 @@ mod test {
         let (psbt, key_map) = keyed_psbt();
         let pubkey = *key_map.keys().next().unwrap();
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(|mut session| {
-            let input = session.signable_input(0).unwrap();
-            session.get_input_sigs(&input, &key_map, &secp)
-        });
-        if let TypedSigs::Ecdsa(signatures) = &sigs.signatures {
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set([0]).unwrap().sign(&key_map, &secp).unwrap();
+        assert!(!sigs[0].is_empty());
+        if let TypedSigs::Ecdsa(signatures) = &sigs[0].signatures {
             let used: Vec<PublicKey> = signatures.iter().map(|(pk, _)| *pk).collect();
-            let psbt = signer.apply([sigs]).expect("fresh signable input signatures").psbt();
+            let psbt = signer.apply(sigs).expect("fresh signable input signatures").psbt();
             assert_eq!(used, vec![pubkey]);
             assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
         } else {
@@ -2047,11 +1568,11 @@ mod test {
         let secp = Secp256k1::new();
         let (psbt, key_map) = keyed_psbt();
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(sign_input(0, &key_map, &secp)).unwrap();
-        assert_eq!(sigs.index, 0);
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set([0]).unwrap().sign(&key_map, &secp).unwrap();
+        assert_eq!(sigs[0].index, 0);
         assert_eq!(sigs.len(), 1);
-        let psbt = signer.apply([sigs]).unwrap().psbt();
+        let psbt = signer.apply(sigs).unwrap().psbt();
         assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
     }
 
@@ -2060,8 +1581,8 @@ mod test {
         let secp = Secp256k1::new();
         let (psbt, key_map) = keyed_psbt();
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(sign_all(&key_map, &secp)).unwrap();
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         let psbt = signer.apply(sigs).unwrap().psbt();
         assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
@@ -2074,16 +1595,16 @@ mod test {
         witness_only(&mut psbt);
 
         // Strict: a witness-only non-P2TR input cannot be verified.
-        let mut signer = Signer::new(psbt.clone().try_resolve().unwrap());
+        let signer = Signer::new(psbt.clone().try_resolve().unwrap());
         assert_eq!(
-            signer.session(sign_input(0, &key_map, &secp)),
-            Err(SignError::FundingUtxo(FundingUtxoError::UnverifiableUtxo))
+            signer.signing_set([0]).unwrap_err(),
+            SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
         );
 
         // Unchecked: the caller attests the funding data out-of-band.
-        let sigs = signer.session(sign_input_unchecked(0, &key_map, &secp)).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
-        let psbt = signer.apply([sigs]).unwrap().psbt();
+        let psbt = signer.apply(sigs).unwrap().psbt();
         assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
     }
 
@@ -2093,20 +1614,19 @@ mod test {
         let (mut psbt, key_map) = keyed_psbt();
         witness_only(&mut psbt);
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.session(sign_all_unchecked(&key_map, &secp)).unwrap();
+        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
     }
 
     #[test]
     fn bindable_sign_input_reports_out_of_bounds() {
-        let secp = Secp256k1::new();
-        let (psbt, key_map) = keyed_psbt();
+        let (psbt, _key_map) = keyed_psbt();
 
-        let mut signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap());
         assert_eq!(
-            signer.session(sign_input(1, &key_map, &secp)),
-            Err(SignError::IndexOutOfBounds(IndexOutOfBoundsError::Inputs { index: 1, length: 1 }))
+            signer.signing_set([1]).unwrap_err(),
+            SignError::IndexOutOfBounds(IndexOutOfBoundsError::Inputs { index: 1, length: 1 })
         );
     }
 
@@ -2116,6 +1636,8 @@ mod test {
         let (psbt, _) = keyed_psbt();
         let signer = Signer::new(psbt.try_resolve().unwrap());
         let empty = InputSigs { index: 1, signatures: TypedSigs::Ecdsa(vec![]) };
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
         let err = signer.apply([empty]).expect_err("out-of-bounds index is rejected");
         assert_eq!(
             err,

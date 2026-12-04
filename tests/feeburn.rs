@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Integration tests for fee-burn safety checks in [`Signer::signing_set`].
+//!
+//! The fee-burn check ensures that either:
+//! 1. A P2TR input with non-ANYONECANPAY sighash protects the transaction (BIP-341 commits to
+//!    all input amounts), or
+//! 2. Every input carries a structurally valid [`non_witness_utxo`] so each value can be
+//!    cryptographically verified independently.
+
+#![cfg(feature = "std")]
+
+use std::collections::BTreeMap;
+
+use psbt_v2::bitcoin::absolute::LockTime;
+use psbt_v2::bitcoin::bip32::KeySource;
+use psbt_v2::bitcoin::hashes::{sha256d, Hash};
+use psbt_v2::bitcoin::secp256k1::Secp256k1;
+use psbt_v2::bitcoin::transaction::Version;
+use psbt_v2::bitcoin::{
+    Amount, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut, Txid,
+};
+use psbt_v2::{Creator, FundingUtxoError, Input, Output, Psbt, SignError, Signer};
+
+fn user(seed: u8) -> (BTreeMap<PublicKey, PrivateKey>, PublicKey) {
+    let secp = Secp256k1::new();
+    let secret_key = PrivateKey::new(
+        bitcoin::secp256k1::SecretKey::from_slice(&[seed; 32]).unwrap(),
+        Network::Bitcoin,
+    );
+    let public_key = secret_key.public_key(&secp);
+    (BTreeMap::from([(public_key, secret_key)]), public_key)
+}
+
+fn funding_tx(vout: usize, tx_out: TxOut) -> Transaction {
+    let mut output = vec![TxOut { value: Amount::ZERO, script_pubkey: ScriptBuf::new() }; vout];
+    output.push(tx_out);
+    Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn::default()],
+        output,
+    }
+}
+
+fn wpkh_input(public_key: PublicKey, vout: usize, funding: Funding) -> Input {
+    let tx_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2wpkh(&public_key.wpubkey_hash().unwrap()),
+    };
+    let funding_tx = funding_tx(vout, tx_out.clone());
+    let mut input = Input::new(&OutPoint { txid: funding_tx.compute_txid(), vout: vout as u32 });
+    input.witness_utxo = Some(tx_out);
+    if matches!(funding, Funding::Full) {
+        input.non_witness_utxo = Some(funding_tx);
+    }
+    input.bip32_derivations.insert(public_key, KeySource::default());
+    input
+}
+
+fn unsigned_psbt(inputs: Vec<Input>) -> Psbt {
+    let mut constructor = Creator::new().constructor_modifiable();
+    for input in inputs {
+        constructor = constructor.input(input).expect("lock time must be determinable");
+    }
+    constructor
+        .output(Output::new(TxOut {
+            value: Amount::from_sat(900),
+            script_pubkey: ScriptBuf::new(),
+        }))
+        .expect("test fixture output is valid")
+        .psbt()
+}
+
+fn witness_only(psbt: &mut Psbt) { psbt.inputs[0].non_witness_utxo = None; }
+
+#[derive(Clone, Copy)]
+enum Funding {
+    Full,
+    WitnessOnly,
+}
+
+/// Every input carries a full non-witness UTXO, fee-burn protection passes.
+#[test]
+fn all_inputs_full_utxo_accepted() {
+    let (_, public_key) = user(1);
+    let input = wpkh_input(public_key, 0, Funding::Full);
+    let psbt = unsigned_psbt(vec![input]);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    assert!(signer.signing_set([0]).is_ok());
+}
+
+/// A P2TR input with non-ANYONECANPAY sighash protects the transaction, so witness-only
+/// non-P2TR inputs are accepted.
+#[test]
+fn p2tr_non_acp_protects_witness_only_inputs() {
+    let (_, public_key) = user(1);
+    let xonly = public_key.inner.x_only_public_key().0;
+    let secp_verify = Secp256k1::verification_only();
+    let tr_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2tr(&secp_verify, xonly, None),
+    };
+    let tr_funding = funding_tx(0, tr_out.clone());
+    let mut tr = Input::new(&OutPoint { txid: tr_funding.compute_txid(), vout: 0 });
+    tr.witness_utxo = Some(tr_out);
+    tr.tap_internal_key = Some(xonly);
+    tr.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
+
+    let wpkh = wpkh_input(public_key, 0, Funding::WitnessOnly);
+    let psbt = unsigned_psbt(vec![wpkh, tr]);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    // Signing just the P2TR input — it uses DEFAULT (non-ACP), so it protects.
+    assert!(signer.signing_set([1]).is_ok());
+}
+
+/// Without P2TR protection, a witness-only input is rejected with [`MissingNonWitnessUtxo`].
+#[test]
+fn witness_only_rejected_without_p2tr_protection() {
+    let (_, public_key) = user(1);
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
+    witness_only(&mut psbt);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    assert_eq!(
+        signer.signing_set([0]).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
+    );
+}
+
+/// Without P2TR protection, a non-witness UTXO whose txid does not match the prevout is
+/// rejected with [`MismatchingTxid`].
+#[test]
+fn mismatched_txid_rejected() {
+    let (_, public_key) = user(1);
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
+    // Corrupt the txid so it no longer matches the prevout.
+    let mut bad_tx = psbt.inputs[0].non_witness_utxo.clone().unwrap();
+    bad_tx.version = Version::ONE; // changes compute_txid()
+    psbt.inputs[0].non_witness_utxo = Some(bad_tx);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    assert_eq!(
+        signer.signing_set([0]).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MismatchingTxid)
+    );
+}
+
+/// Without P2TR protection, a non-witness UTXO that conflicts with the witness UTXO is
+/// rejected with [`MismatchingUtxos`].
+#[test]
+fn mismatched_utxos_rejected() {
+    let (_, public_key) = user(1);
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
+    // Give the witness_utxo a conflicting value.
+    let mut bad_witness = psbt.inputs[0].witness_utxo.clone().unwrap();
+    bad_witness.value = Amount::from_sat(2_000);
+    psbt.inputs[0].witness_utxo = Some(bad_witness);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    assert_eq!(
+        signer.signing_set([0]).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MismatchingUtxos)
+    );
+}
+
+/// [`signing_set_unchecked`] skips the fee-burn check entirely, witness-only inputs are accepted.
+#[test]
+fn signing_set_unchecked_skips_fee_burn_check() {
+    let (_, public_key) = user(1);
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
+    witness_only(&mut psbt);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    assert!(signer.signing_set_unchecked([0]).is_ok());
+}
+
+/// When fee-burn protection is satisified (all full UTXOs), the constructed [`SigningSet`]
+/// can produce signatures normally.
+#[test]
+fn protected_inputs_can_be_signed() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+    let psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let sigs = signer.signing_set([0]).unwrap().sign(&keys, &secp).unwrap();
+    assert!(!sigs[0].is_empty());
+    let psbt = signer.apply(sigs).unwrap().psbt();
+    assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
+}
+
+/// P2TR non-ACP sighash requires [`Prevouts::All`], every PSBT input must have funding UTXO
+/// data. A missing UTXO on an input outside the signing set must not panic; it must return
+/// a [`FundingUtxo`](SignError::FundingUtxo) error from [`sign`](SigningSet::sign).
+#[test]
+fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
+    let (keys, public_key) = user(1);
+    let xonly = public_key.inner.x_only_public_key().0;
+    let secp_verify = Secp256k1::verification_only();
+
+    // Input 0: P2TR with valid witness UTXO.
+    let tr_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2tr(&secp_verify, xonly, None),
+    };
+    let tr_funding = funding_tx(0, tr_out.clone());
+    let mut tr = Input::new(&OutPoint { txid: tr_funding.compute_txid(), vout: 0 });
+    tr.witness_utxo = Some(tr_out);
+    tr.tap_internal_key = Some(xonly);
+    tr.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
+
+    // Input 1: empty, no UTXO data at all.
+    let empty = Input::new(&OutPoint {
+        txid: Txid::from_raw_hash(sha256d::Hash::from_byte_array([0xab; 32])),
+        vout: 0,
+    });
+
+    let psbt = unsigned_psbt(vec![tr, empty]);
+    let signer = Signer::new(psbt.try_resolve().unwrap());
+
+    // signing_set succeeds: P2TR in set, so protected == true, non-witness loop skipped.
+    let secp = Secp256k1::new();
+    let set = signer.signing_set([0]).unwrap();
+    // signing must fail because input 1 has no UTXO for Prevouts::All.
+    assert_eq!(
+        set.sign(&keys, &secp).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+    );
+}

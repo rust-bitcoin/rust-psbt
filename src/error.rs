@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
+use alloc::vec::Vec;
 use core::fmt;
 
 use bitcoin::taproot::TapLeafHash;
@@ -157,11 +158,16 @@ pub enum SignError {
     SighashMismatch,
     /// `SIGHASH_SINGLE` used on an input with no output at the same index.
     SighashSingleMissingOutput,
-    /// Pay-to-taproot non-ANYONECANPAY input requires all prevout for sighash.
-    AllPrevoutsRequired,
     /// The declared taproot internal key (tweaked with the merkle root) does not produce the
     /// output key committed to by the prevout's `scriptPubKey`.
     TaprootInternalKeyMismatch,
+    /// One or more inputs in the signing set produced no signatures. The key
+    /// provider doesn't hold keys for them, or they're already fully signed.
+    /// Remove these inputs from the signing set.
+    NotSigned {
+        /// Input indices that produced no signatures.
+        indices: Vec<usize>,
+    },
 }
 
 impl fmt::Display for SignError {
@@ -197,10 +203,10 @@ impl fmt::Display for SignError {
                 write!(f, "the signature sighash did not match the sighash provided in the input"),
             Self::SighashSingleMissingOutput =>
                 write!(f, "sighash single input has no output at the same index"),
-            Self::AllPrevoutsRequired =>
-                write!(f, "non-ANYONECANPAY taproot input, it requires all prevouts"),
             Self::TaprootInternalKeyMismatch =>
                 write!(f, "taproot internal key did not match the output key in the script_pubkey"),
+            Self::NotSigned { indices } =>
+                write!(f, "no signatures produced for input indices: {indices:?}"),
         }
     }
 }
@@ -232,8 +238,8 @@ impl std::error::Error for SignError {
             | Self::WitnessScriptMismatchShWsh
             | Self::SighashMismatch
             | Self::SighashSingleMissingOutput
-            | Self::AllPrevoutsRequired
-            | Self::TaprootInternalKeyMismatch => None,
+            | Self::TaprootInternalKeyMismatch
+            | Self::NotSigned { .. } => None,
         }
     }
 }
@@ -381,10 +387,13 @@ pub enum FundingUtxoError {
     },
     /// No funding utxo found.
     MissingUtxo,
+    /// Witness-only UTXO without a non-witness UTXO for independent verification.
+    ///
+    /// Returned by [`signing_set`](crate::Signer::signing_set) when fee-burn protection is
+    /// active and the non-witness UTXO field required for independent value verification is absent.
+    MissingNonWitnessUtxo,
     /// Witness and non witness utxo were provided, but they do not match.
     MismatchingUtxos,
-    /// All non P2TR inputs should provide non witness utxo.
-    UnverifiableUtxo,
     /// The non witness utxo provided does not match the prevout txid.
     MismatchingTxid,
 }
@@ -396,11 +405,11 @@ impl fmt::Display for FundingUtxoError {
                 write!(f, "vout {} out of bounds for tx list len: {}", vout, len)
             }
             Self::MissingUtxo => write!(f, "no funding utxo found"),
+            Self::MissingNonWitnessUtxo => {
+                write!(f, "witness-only UTXO is present but non-witness UTXO is required for independent value verification")
+            }
             Self::MismatchingUtxos => {
                 write!(f, "witness and non witness data were provided, but they do not match")
-            }
-            Self::UnverifiableUtxo => {
-                write!(f, "all non p2tr inputs should provide non witness utxo")
             }
             Self::MismatchingTxid => {
                 write!(f, "the txid from the non witness utxo doesn't match the prevout txid")
@@ -415,8 +424,8 @@ impl std::error::Error for FundingUtxoError {
         match self {
             Self::OutOfBounds { .. }
             | Self::MissingUtxo
+            | Self::MissingNonWitnessUtxo
             | Self::MismatchingUtxos
-            | Self::UnverifiableUtxo
             | Self::MismatchingTxid => None,
         }
     }

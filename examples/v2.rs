@@ -169,7 +169,7 @@ impl Alice {
 
     /// Signs `psbt`.
     pub fn sign(&self, psbt: Psbt) -> Result<Psbt, Box<dyn std::error::Error>> {
-        self.0.sign_ecdsa(psbt, Self::PATH)
+        self.0.sign_ecdsa(psbt, Self::PATH, [0])
     }
 
     /// Alice updates the PSBT, adding her utxo and key source.
@@ -240,14 +240,13 @@ impl Bob {
         let path = Self::PATH.parse::<DerivationPath>()?;
         let xpriv = self.0.master.derive_priv(&self.0.secp, &path)?;
 
-        let mut signer = Signer::new(psbt.try_resolve()?);
-        let sigs = signer.session(|mut session| {
-            let input = session
-                .signable_input(1)
-                .expect("owned input with full tx prevout should be verifiable");
-            session.get_input_sigs(&input, &xpriv, &self.0.secp)
-        });
-        let psbt = signer.apply([sigs]).unwrap().psbt();
+        let signer = Signer::new(psbt.try_resolve()?);
+        let sigs = signer
+            .signing_set_unchecked([1])
+            .expect("owned input with full tx prevout should be signable")
+            .sign(&xpriv, &self.0.secp)
+            .expect("signing should succeed");
+        let psbt = signer.apply(sigs).unwrap().psbt();
         Ok(psbt)
     }
 
@@ -318,22 +317,23 @@ impl Entity {
         Ok((sk.public_key(&self.secp), (fingerprint, path)))
     }
 
-    /// Signs any ECDSA inputs for which we have keys.
+    /// Signs ECDSA inputs in `indexes` for which we have keys.
     pub fn sign_ecdsa(
         &self,
         psbt: Psbt,
         derivation_path: &str,
+        indexes: impl IntoIterator<Item = usize>,
     ) -> Result<Psbt, Box<dyn std::error::Error>> {
         // Usually we'd have to check this was our input and provide the correct key.
         let path = derivation_path.parse::<DerivationPath>()?;
         let xpriv = self.master.derive_priv(&self.secp, &path)?;
 
-        let mut signer = Signer::new(psbt.try_resolve()?);
-        let sigs = signer.session(|mut session| {
-            let inputs =
-                session.assume_checked_inputs().expect("Malformed input, cannot be signed");
-            session.get_all(&inputs, &xpriv, &self.secp)
-        });
+        let signer = Signer::new(psbt.try_resolve()?);
+        let sigs = signer
+            .signing_set_unchecked(indexes)
+            .expect("Malformed input, cannot be signed")
+            .sign(&xpriv, &self.secp)
+            .expect("signing should succeed");
         let psbt = signer.apply(sigs).unwrap().psbt();
         Ok(psbt)
     }
