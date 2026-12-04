@@ -239,9 +239,8 @@ mod tests {
         let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
         let input_count = usize::from(psbt.global.input_count);
         let signer = Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"));
-        let indexes: Vec<usize> = (0..input_count).collect();
         let sigs = signer
-            .signing_set_unchecked(&indexes)
+            .signing_set_unchecked(0..input_count)
             .expect("test env, inputs should be well formed")
             .sign(&xpriv, &secp)
             .expect("signing should succeed");

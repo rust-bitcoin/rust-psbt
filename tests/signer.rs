@@ -94,10 +94,9 @@ fn strict_validation_allocations(input_count: u32) -> usize {
 
     // The request has matching counts and ordinary serialized input maps.
     // Exclude fixture construction and decoding from the allocation measurement.
-    let indexes: Vec<usize> = (0..input_count as usize).collect();
     let signer = Signer::new(psbt.try_resolve().unwrap());
     ALLOCATED.with(|counter| counter.set(Some(0)));
-    let signing_set = signer.signing_set(&indexes);
+    let signing_set = signer.signing_set(0..input_count as usize);
     std::hint::black_box(&signing_set);
     let allocated = ALLOCATED.with(|counter| counter.replace(None).unwrap());
     assert!(signing_set.is_ok());
@@ -209,12 +208,12 @@ fn assume_signs_witness_only_input() {
 
     // Strictly, a witness-only non-P2TR input cannot be verified.
     assert_eq!(
-        signer.signing_set(&[0]).unwrap_err(),
+        signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 
     // The user attests the funding data out-of-band and signs anyway.
-    let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&keys, &secp).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     assert_eq!(sigs.len(), 1);
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
@@ -240,12 +239,12 @@ fn strict_sign_all_blocked_by_other_users_input() {
 
     // Strict signing: A's unverifiable witness-only input blocks signing.
     assert_eq!(
-        signer.signing_set(&[0]).unwrap_err(),
+        signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 
     // User B can still sign his own input alone.
-    let sigs = signer.signing_set_unchecked(&[1]).unwrap().sign(&b_keys, &secp).unwrap();
+    let sigs = signer.signing_set_unchecked([1]).unwrap().sign(&b_keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert!(psbt.inputs[0].partial_sigs.is_empty());
     assert_eq!(psbt.inputs[1].partial_sigs.len(), 1);
@@ -269,13 +268,13 @@ fn mixed_assume_and_strict_signers() {
     // User A trusts his own input and signs with the assume API.
     let psbt = {
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&a_keys, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&a_keys, &secp).unwrap();
         signer.apply(sigs).unwrap().psbt()
     };
 
     // User B receives the PSBT and strictly signs his own input.
     let signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.signing_set(&[1]).unwrap().sign(&b_keys, &secp).unwrap();
+    let sigs = signer.signing_set([1]).unwrap().sign(&b_keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
 
     assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
@@ -304,7 +303,7 @@ fn strict_sign_succeeds_after_utxo_upgrade() {
 
     // Strict signing fails on user A's witness-only input.
     assert_eq!(
-        signer.signing_set(&[0]).unwrap_err(),
+        signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 
@@ -320,7 +319,7 @@ fn strict_sign_succeeds_after_utxo_upgrade() {
 
     // User B's strict signing now succeeds.
     let signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.signing_set(&[0, 1]).unwrap().sign(&b_keys, &secp).unwrap();
+    let sigs = signer.signing_set([0, 1]).unwrap().sign(&b_keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert!(psbt.inputs[0].partial_sigs.is_empty());
     assert_eq!(psbt.inputs[1].partial_sigs.len(), 1);
@@ -340,11 +339,11 @@ fn taproot_input_requires_all_signable_inputs() {
     let signer = Signer::new(psbt.try_resolve().unwrap());
 
     // Sign the P2WPKH input alone.
-    let singular = signer.signing_set_unchecked(&[1]).unwrap().sign(&a_keys, &secp).unwrap();
+    let singular = signer.signing_set_unchecked([1]).unwrap().sign(&a_keys, &secp).unwrap();
     assert_eq!(singular.len(), 1);
 
     // The complete set signs both inputs.
-    let all_signatures = signer.signing_set(&[0, 1]).unwrap().sign(&a_keys, &secp).unwrap();
+    let all_signatures = signer.signing_set([0, 1]).unwrap().sign(&a_keys, &secp).unwrap();
     assert_eq!(all_signatures.len(), 2);
     assert_eq!(all_signatures[0].index, 0);
     assert_eq!(all_signatures[0].len(), 1); // P2TR gets signed
@@ -387,7 +386,7 @@ fn two_users_sign_2_of_2_wsh() {
     // User A signs: only his key is in his key map, B's key is silently skipped.
     let psbt = {
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set(&[0]).unwrap().sign(&a_keys, &secp).unwrap();
+        let sigs = signer.signing_set([0]).unwrap().sign(&a_keys, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         signer.apply(sigs).unwrap().psbt()
     };
@@ -395,7 +394,7 @@ fn two_users_sign_2_of_2_wsh() {
     // User B receives the PSBT and strictly signs: the existing matching
     // signature does not trip the strict checks.
     let signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.signing_set(&[0]).unwrap().sign(&b_keys, &secp).unwrap();
+    let sigs = signer.signing_set([0]).unwrap().sign(&b_keys, &secp).unwrap();
     assert_eq!(sigs.len(), 1);
     let psbt = signer.apply(sigs).unwrap().psbt();
 
@@ -449,7 +448,7 @@ fn two_users_sign_taproot_script_path() {
     // User A signs: only his key is in his key map, B's key is silently skipped.
     let psbt = {
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&a_keys, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&a_keys, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].len(), 1);
         signer.apply(sigs).unwrap().psbt()
@@ -459,7 +458,7 @@ fn two_users_sign_taproot_script_path() {
     // User B receives the PSBT and signs the same leaf: A's existing signature is filtered out
     // instead of duplicated.
     let signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&b_keys, &secp).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&b_keys, &secp).unwrap();
     assert_eq!(sigs.len(), 1);
     assert_eq!(sigs[0].len(), 1);
     let psbt = signer.apply(sigs).unwrap().psbt();
@@ -487,8 +486,8 @@ fn sighash_mismatch_strict_rejects_assume_signs() {
     );
 
     let signer = Signer::new(psbt.try_resolve().unwrap());
-    assert_eq!(signer.signing_set(&[0]).unwrap_err(), SignError::SighashMismatch);
-    assert_eq!(signer.signing_set_unchecked(&[0]).unwrap_err(), SignError::SighashMismatch);
+    assert_eq!(signer.signing_set([0]).unwrap_err(), SignError::SighashMismatch);
+    assert_eq!(signer.signing_set_unchecked([0]).unwrap_err(), SignError::SighashMismatch);
 }
 
 // The witness UTXO and the full funding transaction disagree: both the strict and the assume path
@@ -505,11 +504,11 @@ fn assume_still_rejects_inconsistent_utxos() {
 
     let signer = Signer::new(psbt.try_resolve().unwrap());
     assert_eq!(
-        signer.signing_set(&[0]).unwrap_err(),
+        signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MismatchingUtxos)
     );
     assert_eq!(
-        signer.signing_set_unchecked(&[0]).unwrap_err(),
+        signer.signing_set_unchecked([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MismatchingUtxos)
     );
 }
@@ -526,7 +525,7 @@ fn anyonecanpay_taproot_allowed_standalone() {
     let psbt = unsigned_psbt(vec![input]); // one output satisfies the SINGLE bound
 
     let signer = Signer::new(psbt.try_resolve().unwrap());
-    let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&keys, &secp).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
 
     assert_eq!(sigs.len(), 1); // P2TR gets signed
     let psbt = signer.apply(sigs).unwrap().psbt();
@@ -543,7 +542,7 @@ fn apply_clears_tx_modifiable_flags() {
     assert!(unsigned.global.tx_modifiable_flags.is_inputs_modifiable());
     assert!(unsigned.global.tx_modifiable_flags.is_outputs_modifiable());
     let signer = Signer::new(unsigned.try_resolve().unwrap());
-    let sigs = signer.signing_set(&[0]).unwrap().sign(&keys, &secp).unwrap();
+    let sigs = signer.signing_set([0]).unwrap().sign(&keys, &secp).unwrap();
     let signed = signer.apply(sigs).unwrap().psbt();
     assert!(!signed.global.tx_modifiable_flags.is_inputs_modifiable());
     assert!(!signed.global.tx_modifiable_flags.is_outputs_modifiable());
@@ -552,7 +551,7 @@ fn apply_clears_tx_modifiable_flags() {
     assert!(unsigned.global.tx_modifiable_flags.is_inputs_modifiable());
     assert!(unsigned.global.tx_modifiable_flags.is_outputs_modifiable());
     let signer = Signer::new(unsigned.try_resolve().unwrap());
-    let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&keys, &secp).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let signed = signer.apply(sigs).unwrap().psbt();
     assert!(signed.inputs[0].tap_key_sig.is_some()); // P2TR gets signed
     assert!(!signed.global.tx_modifiable_flags.is_inputs_modifiable());
@@ -575,11 +574,11 @@ fn sign_all_fails_to_sign_all_witness_only() {
     let signer = Signer::new(psbt.try_resolve().unwrap());
 
     assert_eq!(
-        signer.signing_set(&[0]).unwrap_err(),
+        signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
     assert_eq!(
-        signer.signing_set(&[1]).unwrap_err(),
+        signer.signing_set([1]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
     );
 }
@@ -600,7 +599,7 @@ fn sign_all_unchecked_signs_all_witness_only() {
     ]);
     let signer = Signer::new(psbt.try_resolve().unwrap());
 
-    let sigs = signer.signing_set_unchecked(&[0, 1]).unwrap().sign(&keys, &secp).unwrap();
+    let sigs = signer.signing_set_unchecked([0, 1]).unwrap().sign(&keys, &secp).unwrap();
     assert_eq!(sigs.len(), 2);
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
@@ -624,7 +623,7 @@ fn get_some_signs_user_selected_inputs() {
     ]);
     let signer = Signer::new(psbt.try_resolve().unwrap());
 
-    let sigs = signer.signing_set(&[0, 2]).unwrap().sign(&a_keys, &secp).unwrap();
+    let sigs = signer.signing_set([0, 2]).unwrap().sign(&a_keys, &secp).unwrap();
     assert_eq!(sigs.len(), 2);
     assert_eq!(sigs[0].index, 0);
     assert_eq!(sigs[1].index, 2);
@@ -645,10 +644,9 @@ fn ecdsa_signatures_are_low_r() {
     let secp = Secp256k1::new();
     let (keys, public_key) = user(1);
 
-    let indexes: Vec<usize> = (0..INPUTS).collect();
     let inputs = (0..INPUTS).map(|vout| wpkh_input(public_key, vout, Funding::WitnessOnly));
     let signer = Signer::new(unsigned_psbt(inputs.collect()).try_resolve().unwrap());
-    let sigs = signer.signing_set_unchecked(&indexes).unwrap().sign(&keys, &secp).unwrap();
+    let sigs = signer.signing_set_unchecked(0..INPUTS).unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
 
     for (index, input) in psbt.inputs.iter().enumerate() {
@@ -669,7 +667,7 @@ fn ecdsa_grinding_2_bytes_signatures_are_at_most_69_bytes() {
     let inputs = (0..3).map(|vout| wpkh_input(public_key, vout, Funding::WitnessOnly)).collect();
     let signer = Signer::new(unsigned_psbt(inputs).try_resolve().unwrap());
     let sigs = signer
-        .signing_set_unchecked(&[0, 1, 2])
+        .signing_set_unchecked([0, 1, 2])
         .unwrap()
         .with_grind(Grind::TwoBytes)
         .sign(&keys, &secp)

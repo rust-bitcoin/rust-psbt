@@ -73,10 +73,11 @@ fn p2wpkh() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let indexes: Vec<usize> = (0..psbt.inputs.len()).collect();
+
+    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve()?);
     let sigs = signer
-        .signing_set_unchecked(&indexes)
+        .signing_set_unchecked(0..input_len)
         .expect("inputs are well formed")
         .sign(&xpriv, &secp)?;
     let finalized = signer
@@ -160,10 +161,11 @@ fn p2pkh() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let indexes: Vec<usize> = (0..psbt.inputs.len()).collect();
+
+    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve()?);
     let sigs = signer
-        .signing_set_unchecked(&indexes)
+        .signing_set_unchecked(0..input_len)
         .expect("inputs are well formed")
         .sign(&xpriv, &secp)?;
     let finalized = signer
@@ -270,10 +272,11 @@ fn multiple_inputs() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let indexes: Vec<usize> = (0..psbt.inputs.len()).collect();
+
+    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve()?);
     let sigs = signer
-        .signing_set_unchecked(&indexes)
+        .signing_set_unchecked(0..input_len)
         .expect("inputs are well formed")
         .sign(&xpriv, &secp)?;
     let finalized = signer
@@ -360,10 +363,11 @@ fn p2sh_p2wpkh() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let indexes: Vec<usize> = (0..psbt.inputs.len()).collect();
+
+    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve()?);
     let sigs = signer
-        .signing_set_unchecked(&indexes)
+        .signing_set_unchecked(0..input_len)
         .expect("inputs are well formed")
         .sign(&xpriv, &secp)?;
     let finalized = signer
@@ -444,10 +448,11 @@ fn no_change() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let indexes: Vec<usize> = (0..psbt.inputs.len()).collect();
+
+    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve()?);
     let sigs = signer
-        .signing_set_unchecked(&indexes)
+        .signing_set_unchecked(0..input_len)
         .expect("inputs are well formed")
         .sign(&xpriv, &secp)?;
     let finalized = signer
@@ -553,10 +558,11 @@ fn p2wsh_2of2_multisig() -> Result<(), Box<dyn std::error::Error>> {
         .psbt();
 
     // Sign and finalize the PSBT.
-    let indexes: Vec<usize> = (0..psbt.inputs.len()).collect();
+
+    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve()?);
     let sigs = signer
-        .signing_set_unchecked(&indexes)
+        .signing_set_unchecked(0..input_len)
         .expect("inputs are well formed")
         .sign(&xpriv, &secp)?;
     let finalized = signer

@@ -57,7 +57,10 @@ impl Signer {
     ///
     /// [`ANYONECANPAY`]: crate::PsbtSighashType::is_anyone_can_pay
     /// [`non_witness_utxo`]: crate::Input::non_witness_utxo
-    pub fn signing_set(&self, indexes: &[usize]) -> Result<SigningSet<'_>, SignError> {
+    pub fn signing_set(
+        &self,
+        indexes: impl IntoIterator<Item = usize>,
+    ) -> Result<SigningSet<'_>, SignError> {
         let set = self.signing_set_unchecked(indexes)?;
 
         let protected = set.inputs.iter().any(|si| {
@@ -83,9 +86,14 @@ impl Signer {
     /// bounds, script code availability).
     ///
     /// [`non_witness_utxo`]: crate::Input::non_witness_utxo
-    pub fn signing_set_unchecked(&self, indexes: &[usize]) -> Result<SigningSet<'_>, SignError> {
-        let inputs =
-            indexes.iter().map(|&i| SignableInput::new(&self.psbt, i)).collect::<Result<_, _>>()?;
+    pub fn signing_set_unchecked(
+        &self,
+        indexes: impl IntoIterator<Item = usize>,
+    ) -> Result<SigningSet<'_>, SignError> {
+        let inputs = indexes
+            .into_iter()
+            .map(|i| SignableInput::new(&self.psbt, i))
+            .collect::<Result<_, _>>()?;
 
         Ok(SigningSet { signer: self, inputs, grind: Grind::LowR })
     }
@@ -1092,7 +1100,7 @@ mod test {
         let mut psbt = wpkh_psbt();
         witness_only(&mut psbt);
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).signing_set(&[0]).unwrap_err(),
+            Signer::new(psbt.try_resolve().unwrap()).signing_set([0]).unwrap_err(),
             SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
         );
     }
@@ -1345,7 +1353,7 @@ mod test {
         psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        assert!(signer.signing_set(&[0]).is_ok());
+        assert!(signer.signing_set([0]).is_ok());
     }
 
     #[test]
@@ -1361,7 +1369,7 @@ mod test {
         psbt.inputs[0].tap_key_origins.insert(xonly, (vec![leaf_hash], KeySource::default()));
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].len(), 1);
 
@@ -1403,7 +1411,7 @@ mod test {
             Some(PsbtSighashType::from(TapSighashType::AllPlusAnyoneCanPay));
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].len(), 1);
 
@@ -1420,7 +1428,7 @@ mod test {
         let tx_out = psbt.inputs[0].witness_utxo.clone().unwrap();
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         let signature = match &sigs[0].signatures {
             TypedSigs::Taproot(sigs) => &sigs[0].1.signature,
@@ -1475,7 +1483,7 @@ mod test {
         psbt.inputs[0].tap_key_sig =
             Some(taproot::Signature { signature: existing, sighash_type: TapSighashType::Default });
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert!(sigs.iter().all(|input_sigs| input_sigs.is_empty()));
         let psbt = signer.apply(sigs).unwrap().psbt();
         assert_eq!(psbt.inputs[0].tap_key_sig.unwrap().signature, existing);
@@ -1490,7 +1498,7 @@ mod test {
             taproot::Signature { signature: existing, sighash_type: TapSighashType::Default },
         );
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert!(sigs.iter().all(|input_sigs| input_sigs.is_empty()));
     }
 
@@ -1503,7 +1511,7 @@ mod test {
         psbt.global.input_count = Count::from(2);
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set(&[0, 1]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set([0, 1]).unwrap().sign(&key_map, &secp).unwrap();
 
         assert_eq!(sigs.len(), 2);
         assert_eq!(sigs.iter().map(|s| s.index).collect::<alloc::vec::Vec<_>>(), vec![0, 1]);
@@ -1517,7 +1525,8 @@ mod test {
         let pubkey = *key_map.keys().next().unwrap();
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set([0]).unwrap().sign(&key_map, &secp).unwrap();
+        assert!(!sigs[0].is_empty());
         if let TypedSigs::Ecdsa(signatures) = &sigs[0].signatures {
             let used: Vec<PublicKey> = signatures.iter().map(|(pk, _)| *pk).collect();
             let psbt = signer.apply(sigs).expect("fresh signable input signatures").psbt();
@@ -1534,7 +1543,7 @@ mod test {
         let (psbt, key_map) = keyed_psbt();
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs[0].index, 0);
         assert_eq!(sigs.len(), 1);
         let psbt = signer.apply(sigs).unwrap().psbt();
@@ -1547,7 +1556,7 @@ mod test {
         let (psbt, key_map) = keyed_psbt();
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         let psbt = signer.apply(sigs).unwrap().psbt();
         assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
@@ -1562,12 +1571,12 @@ mod test {
         // Strict: a witness-only non-P2TR input cannot be verified.
         let signer = Signer::new(psbt.clone().try_resolve().unwrap());
         assert_eq!(
-            signer.signing_set(&[0]).unwrap_err(),
+            signer.signing_set([0]).unwrap_err(),
             SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
         );
 
         // Unchecked: the caller attests the funding data out-of-band.
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         let psbt = signer.apply(sigs).unwrap().psbt();
         assert_eq!(psbt.inputs[0].partial_sigs.len(), 1);
@@ -1580,7 +1589,7 @@ mod test {
         witness_only(&mut psbt);
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
-        let sigs = signer.signing_set_unchecked(&[0]).unwrap().sign(&key_map, &secp).unwrap();
+        let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
     }
 
@@ -1590,7 +1599,7 @@ mod test {
 
         let signer = Signer::new(psbt.try_resolve().unwrap());
         assert_eq!(
-            signer.signing_set(&[1]).unwrap_err(),
+            signer.signing_set([1]).unwrap_err(),
             SignError::IndexOutOfBounds(IndexOutOfBoundsError::Inputs { index: 1, length: 1 })
         );
     }
