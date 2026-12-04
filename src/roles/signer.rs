@@ -98,6 +98,16 @@ impl Signer {
         Ok(SigningSet { signer: self, inputs, grind: Grind::LowR })
     }
 
+    /// Builds a [`SigningSet`] for **all** inputs with fee-burn safety checks.
+    pub fn signing_all(&self) -> Result<SigningSet<'_>, SignError> {
+        self.signing_set(0..self.psbt.inputs.len())
+    }
+
+    /// Builds a [`SigningSet`] for **all** inputs without fee-burn safety checks.
+    pub fn signing_all_unchecked(&self) -> Result<SigningSet<'_>, SignError> {
+        self.signing_set_unchecked(0..self.psbt.inputs.len())
+    }
+
     /// Writes signatures produced by a [`SigningSet`] into the [`Psbt`], returning the
     /// [`Signer`] for chaining.
     ///

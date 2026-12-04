@@ -96,7 +96,7 @@ fn strict_validation_allocations(input_count: u32) -> usize {
     // Exclude fixture construction and decoding from the allocation measurement.
     let signer = Signer::new(psbt.try_resolve().unwrap());
     ALLOCATED.with(|counter| counter.set(Some(0)));
-    let signing_set = signer.signing_set(0..input_count as usize);
+    let signing_set = signer.signing_all();
     std::hint::black_box(&signing_set);
     let allocated = ALLOCATED.with(|counter| counter.replace(None).unwrap());
     assert!(signing_set.is_ok());
@@ -646,7 +646,7 @@ fn ecdsa_signatures_are_low_r() {
 
     let inputs = (0..INPUTS).map(|vout| wpkh_input(public_key, vout, Funding::WitnessOnly));
     let signer = Signer::new(unsigned_psbt(inputs.collect()).try_resolve().unwrap());
-    let sigs = signer.signing_set_unchecked(0..INPUTS).unwrap().sign(&keys, &secp).unwrap();
+    let sigs = signer.signing_all_unchecked().unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
 
     for (index, input) in psbt.inputs.iter().enumerate() {

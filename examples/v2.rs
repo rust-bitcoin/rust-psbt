@@ -327,10 +327,9 @@ impl Entity {
         let path = derivation_path.parse::<DerivationPath>()?;
         let xpriv = self.master.derive_priv(&self.secp, &path)?;
 
-        let input_len = psbt.inputs.len();
         let signer = Signer::new(psbt.try_resolve()?);
         let sigs = signer
-            .signing_set_unchecked(0..input_len)
+            .signing_all_unchecked()
             .expect("Malformed input, cannot be signed")
             .sign(&xpriv, &self.secp)
             .expect("signing should succeed");

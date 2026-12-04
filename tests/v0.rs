@@ -261,10 +261,9 @@ fn sign_then_convert_preserves_signatures() {
     let secp = Secp256k1::<psbt_v2::bitcoin::secp256k1::All>::new();
     let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
 
-    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve().unwrap());
     let sigs = signer
-        .signing_set_unchecked(0..input_len)
+        .signing_all_unchecked()
         .expect("test environment, inputs should be well formed")
         .sign(&xpriv, &secp)
         .expect("signing should succeed");

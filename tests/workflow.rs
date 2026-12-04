@@ -22,10 +22,9 @@ const TEST_XPRIV: &str =
 fn sign(psbt: Psbt) -> Psbt {
     let secp = Secp256k1::new();
     let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
-    let input_len = psbt.inputs.len();
     let signer = Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"));
     let sigs = signer
-        .signing_set_unchecked(0..input_len)
+        .signing_all_unchecked()
         .expect("test env, inputs should be well formed")
         .sign(&xpriv, &secp)
         .expect("signing should succeed");
