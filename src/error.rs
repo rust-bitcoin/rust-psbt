@@ -376,6 +376,11 @@ pub enum FundingUtxoError {
     },
     /// No funding utxo found.
     MissingUtxo,
+    /// Witness-only UTXO without a non-witness UTXO for independent verification.
+    ///
+    /// Returned by [`signing_set`](crate::Signer::signing_set) when fee-burn protection is
+    /// active and the non-witness UTXO field required for independent value verification is absent.
+    MissingNonWitnessUtxo,
     /// Witness and non witness utxo were provided, but they do not match.
     MismatchingUtxos,
     /// The non witness utxo provided does not match the prevout txid.
@@ -389,6 +394,9 @@ impl fmt::Display for FundingUtxoError {
                 write!(f, "vout {} out of bounds for tx list len: {}", vout, len)
             }
             Self::MissingUtxo => write!(f, "no funding utxo found"),
+            Self::MissingNonWitnessUtxo => {
+                write!(f, "witness-only UTXO is present but non-witness UTXO is required for independent value verification")
+            }
             Self::MismatchingUtxos => {
                 write!(f, "witness and non witness data were provided, but they do not match")
             }
@@ -405,6 +413,7 @@ impl std::error::Error for FundingUtxoError {
         match self {
             Self::OutOfBounds { .. }
             | Self::MissingUtxo
+            | Self::MissingNonWitnessUtxo
             | Self::MismatchingUtxos
             | Self::MismatchingTxid => None,
         }

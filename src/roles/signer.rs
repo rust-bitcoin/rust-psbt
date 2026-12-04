@@ -69,8 +69,11 @@ impl Signer {
         if !protected {
             for input in &self.psbt.inputs {
                 if input.non_witness_utxo.is_none() {
-                    return Err(SignError::FundingUtxo(FundingUtxoError::MissingUtxo));
+                    return Err(SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo));
                 }
+                // Verify the non_witness_utxo actually commits to the prevout and is
+                // internally consistent (txid match, utxo agreement, vout in bounds).
+                input.funding_utxo().map_err(SignError::FundingUtxo)?;
             }
         }
 
@@ -1111,7 +1114,7 @@ mod test {
         witness_only(&mut psbt);
         assert_eq!(
             Signer::new(psbt.try_resolve().unwrap()).signing_set([0]).unwrap_err(),
-            SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+            SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
         );
     }
 
@@ -1582,7 +1585,7 @@ mod test {
         let signer = Signer::new(psbt.clone().try_resolve().unwrap());
         assert_eq!(
             signer.signing_set([0]).unwrap_err(),
-            SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+            SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
         );
 
         // Unchecked: the caller attests the funding data out-of-band.

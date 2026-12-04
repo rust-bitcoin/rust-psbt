@@ -209,7 +209,7 @@ fn assume_signs_witness_only_input() {
     // Strictly, a witness-only non-P2TR input cannot be verified.
     assert_eq!(
         signer.signing_set([0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
     );
 
     // The user attests the funding data out-of-band and signs anyway.
@@ -240,7 +240,7 @@ fn strict_sign_all_blocked_by_other_users_input() {
     // Strict signing: A's unverifiable witness-only input blocks signing.
     assert_eq!(
         signer.signing_set([0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
     );
 
     // User B can still sign his own input alone.
@@ -304,7 +304,7 @@ fn strict_sign_succeeds_after_utxo_upgrade() {
     // Strict signing fails on user A's witness-only input.
     assert_eq!(
         signer.signing_set([0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
     );
 
     // User A updates input 0 with its full funding transaction.
@@ -575,11 +575,11 @@ fn sign_all_fails_to_sign_all_witness_only() {
 
     assert_eq!(
         signer.signing_set([0]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
     );
     assert_eq!(
         signer.signing_set([1]).unwrap_err(),
-        SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
     );
 }
 
