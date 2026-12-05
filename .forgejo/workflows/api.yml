@@ -1,12 +1,16 @@
 ---
-# Runs API checks in the unprivileged pull_request context and uploads the
-# result as an artifact. A separate priviledged workflow picks it up to apply
-# labels.
+# Detects API diffs against the PR base and toggles an "api-diff" label.
+# Runs on pull_request_target so the label step has write access. The step
+# that runs PR code overrides FORGEJO_TOKEN/GITHUB_TOKEN to prevent token
+# leakage to untrusted code.
+#
+# Security context: https://forgejo.org/docs/latest/user/actions/#onpull_request_target
+# Potentially more secure feature:  https://codeberg.org/forgejo/forgejo/issues/7722
 
 name: API
 
 on:
-  pull_request:
+  pull_request_target:
 
 jobs:
   Diff:
@@ -14,24 +18,51 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6
         with:
-          fetch-depth: 0 # Required to compute merge-base against the target branch.
+          # Grabbing untrusted code in order to analyze API diff.
+          ref: ${{ forgejo.event.pull_request.head.sha }}
+          # API analysis requires git history.
+          fetch-depth: 0
+          # Minimize potential token leaks by not writing to disk.
           persist-credentials: false
       - uses: https://git.rust-bitcoin.org/rust-bitcoin/rust-bitcoin-maintainer-tools/actions/setup-rbmt@0ce7152ca25bb7d7892b7d0128cc6b1be4630038
       - name: Check API
         id: api-diff
         continue-on-error: true
+        # Clear tokens when we build potentially untrusted code.
+        env:
+          GITHUB_TOKEN: ""
+          FORGEJO_TOKEN: ""
         run: |
           set +e
           cargo rbmt api --baseline "${{ forgejo.event.pull_request.base.sha }}"
-          EC=$?
-          echo "exit_code=$EC" >> "$FORGEJO_OUTPUT"
-          echo "${{ forgejo.event.pull_request.number }}" > api-diff
-          echo "$EC" >> api-diff
-      - name: Upload Status
-        uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
-        with:
-          name: api-diff
-          path: api-diff
+          echo "exit_code=$?" >> "$FORGEJO_OUTPUT"
+      - name: Toggle Label
+        env:
+          FORGEJO_API: ${{ forgejo.api_url }}
+          TOKEN: ${{ forgejo.token }}
+          REPO: ${{ forgejo.repository }}
+          PR: ${{ forgejo.event.pull_request.number }}
+          EXIT_CODE: ${{ steps.api-diff.outputs.exit_code }}
+        run: |
+          case "$EXIT_CODE" in
+            2)
+              echo "API diff detected, adding 'api-diff' label"
+              curl -sS -X POST \
+                -H "Authorization: token $TOKEN" \
+                -H "Content-Type: application/json" \
+                -d '{"labels":["api-diff"]}' \
+                "$FORGEJO_API/repos/$REPO/issues/$PR/labels"
+              ;;
+            0)
+              echo "No API diff, removing 'api-diff' label"
+              curl -sS -X DELETE \
+                -H "Authorization: token $TOKEN" \
+                "$FORGEJO_API/repos/$REPO/issues/$PR/labels/api-diff"
+              ;;
+            *)
+              echo "API check exited with code $EXIT_CODE (error or leak), skipping label toggle"
+              ;;
+          esac
       - name: Surface Errors
         if: ${{ steps.api-diff.outputs.exit_code == '1' }}
         run: exit 1
