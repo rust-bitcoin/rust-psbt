@@ -143,4 +143,11 @@ mod tests {
         let encoded = encode_to_vec(&Count::from(0x10000));
         assert_eq!(encoded, alloc::vec![0xfe, 0x00, 0x00, 0x01, 0x00]);
     }
+
+    #[test]
+    fn add_assign() {
+        let mut c = Count::from(5);
+        c += 3;
+        assert_eq!(usize::from(c), 8);
+    }
 }

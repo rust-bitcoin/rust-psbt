@@ -1205,4 +1205,12 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn output_builder_roundtrip() {
+        let txout = tx_out();
+        let output = OutputBuilder::new(txout.clone()).build();
+        assert_eq!(output.amount, txout.value);
+        assert_eq!(output.script_pubkey, txout.script_pubkey);
+    }
 }

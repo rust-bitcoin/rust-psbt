@@ -1496,4 +1496,33 @@ mod tests {
         let decoded = BASE64_STANDARD.decode(&displayed).expect("valid base64");
         assert_eq!(decoded, encode_to_vec(&resolved));
     }
+
+    #[test]
+    fn is_finalized_requires_all_inputs() {
+        let mut psbt = valid_psbt();
+        // No inputs have final records.
+        assert!(!psbt.is_finalized());
+
+        // Add a second input which is finalized.
+        let mut finalized = Input::new(&OutPoint::null());
+        finalized.final_script_sig = Some(ScriptBuf::from_bytes(vec![0u8]));
+        psbt.inputs.push(finalized);
+        psbt.global.input_count += 1;
+        assert!(!psbt.is_finalized(), "one of two inputs is not finalized");
+
+        // Finalize the first input too.
+        psbt.inputs[0].final_script_witness = Some(bitcoin::Witness::from_slice(&[vec![0u8]]));
+        assert!(psbt.is_finalized(), "all inputs are finalized");
+    }
+
+    #[test]
+    fn serialize_hex_produces_valid_hex() {
+        let psbt = valid_psbt();
+        let hex = psbt.serialize_hex();
+        assert!(!hex.is_empty());
+        assert!(
+            hex.chars().all(|c| c.is_ascii_hexdigit()),
+            "serialize_hex must produce only hex digits, got: {hex}"
+        );
+    }
 }
