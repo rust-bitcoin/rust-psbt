@@ -37,7 +37,18 @@ pub struct Signer {
 
 impl Signer {
     /// Creates a `Signer` that owns `psbt`.
-    pub fn new(psbt: ResolvedPsbt) -> Self { Self { psbt } }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignError::MissingOutputScript`] on the first output with a 0-byte script pubkey.
+    pub fn new(psbt: ResolvedPsbt) -> Result<Self, SignError> {
+        if let Some(index) = psbt.outputs.iter().position(|output| output.script_pubkey.is_empty())
+        {
+            return Err(SignError::MissingOutputScript { index });
+        }
+
+        Ok(Self { psbt })
+    }
 
     /// Returns this PSBT's unique identification.
     pub fn id(&self) -> Txid { self.psbt.id() }
@@ -963,7 +974,7 @@ mod test {
             inputs: vec![input],
             outputs: vec![Output::new(TxOut {
                 value: Amount::from_sat(900),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         }
     }
@@ -1005,7 +1016,7 @@ mod test {
             inputs: vec![input],
             outputs: vec![Output::new(TxOut {
                 value: Amount::from_sat(900),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         };
         let mut key_map: BTreeMap<PublicKey, PrivateKey> = BTreeMap::new();
@@ -1051,7 +1062,7 @@ mod test {
             inputs: vec![input],
             outputs: vec![Output::new(TxOut {
                 value: Amount::from_sat(900),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         };
         let mut key_map: BTreeMap<PublicKey, PrivateKey> = BTreeMap::new();
@@ -1082,7 +1093,7 @@ mod test {
             inputs: vec![input],
             outputs: vec![Output::new(TxOut {
                 value: Amount::from_sat(900),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         }
     }
@@ -1098,7 +1109,7 @@ mod test {
             inputs: vec![Input::new(&OutPoint::null())],
             outputs: vec![Output::new(TxOut {
                 value: Amount::from_sat(1_000),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         }
     }
@@ -1114,9 +1125,19 @@ mod test {
             inputs: vec![Input::new(&OutPoint::null()), Input::new(&OutPoint::null())],
             outputs: vec![Output::new(TxOut {
                 value: Amount::from_sat(1_000),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         }
+    }
+
+    #[test]
+    fn signer_rejects_empty_output_script() {
+        let mut psbt = wpkh_psbt();
+        psbt.outputs[0].script_pubkey = ScriptBuf::new();
+        assert_eq!(
+            Signer::new(psbt.try_resolve().unwrap()).unwrap_err(),
+            SignError::MissingOutputScript { index: 0 }
+        );
     }
 
     #[test]
@@ -1124,7 +1145,7 @@ mod test {
         let mut psbt = wpkh_psbt();
         witness_only(&mut psbt);
         assert_eq!(
-            Signer::new(psbt.try_resolve().unwrap()).signing_set([0]).unwrap_err(),
+            Signer::new(psbt.try_resolve().unwrap()).unwrap().signing_set([0]).unwrap_err(),
             SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
         );
     }
@@ -1309,7 +1330,7 @@ mod test {
     #[test]
     fn sighash_matches_direct_computation() {
         // The signer's sighash must equal an independent SighashCache computation for the input.
-        let signer = Signer::new(wpkh_psbt().try_resolve().unwrap());
+        let signer = Signer::new(wpkh_psbt().try_resolve().unwrap()).unwrap();
         let mut cache = SighashCache::new(signer.psbt.unsigned_tx());
         let input = SignableInput::new(&signer.psbt, 0).unwrap();
         let (msg, ty) = Signer::ecdsa_sighash(&mut cache, &input);
@@ -1351,10 +1372,10 @@ mod test {
             inputs: vec![input],
             outputs: vec![Output::new(TxOut {
                 value: Amount::from_sat(900),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         };
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let mut cache = SighashCache::new(signer.psbt.unsigned_tx());
         let input = SignableInput::new(&signer.psbt, 0).unwrap();
         let (msg, ty) = signer.taproot_sighash(&mut cache, &input, None).unwrap();
@@ -1376,7 +1397,7 @@ mod test {
         let mut psbt = single_input_psbt();
         psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         assert!(signer.signing_set([0]).is_ok());
     }
 
@@ -1392,7 +1413,7 @@ mod test {
         let leaf_hash = TapLeafHash::from_byte_array([1u8; 32]);
         psbt.inputs[0].tap_key_origins.insert(xonly, (vec![leaf_hash], KeySource::default()));
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].len(), 1);
@@ -1434,7 +1455,7 @@ mod test {
         psbt.inputs[0].sighash_type =
             Some(PsbtSighashType::from(TapSighashType::AllPlusAnyoneCanPay));
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].len(), 1);
@@ -1451,7 +1472,7 @@ mod test {
         let (psbt, key_map) = tr_psbt();
         let tx_out = psbt.inputs[0].witness_utxo.clone().unwrap();
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         let signature = match &sigs[0].signatures {
@@ -1507,7 +1528,7 @@ mod test {
         let mut psbt = psbt;
         psbt.inputs[0].tap_key_sig =
             Some(taproot::Signature { signature: existing, sighash_type: TapSighashType::Default });
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
         assert!(matches!(result, Err(SignError::NotSigned { .. })));
         // The original signature is preserved.
@@ -1523,7 +1544,7 @@ mod test {
             (xonly, leaf_hash),
             taproot::Signature { signature: existing, sighash_type: TapSighashType::Default },
         );
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
         assert!(matches!(result, Err(SignError::NotSigned { .. })));
     }
@@ -1536,7 +1557,7 @@ mod test {
         psbt.inputs.push(psbt.inputs[0].clone());
         psbt.global.input_count = Count::from(2);
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set([0, 1]).unwrap().sign(&key_map, &secp).unwrap();
 
         assert_eq!(sigs.len(), 2);
@@ -1550,7 +1571,7 @@ mod test {
         let (psbt, key_map) = keyed_psbt();
         let pubkey = *key_map.keys().next().unwrap();
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert!(!sigs[0].is_empty());
         if let TypedSigs::Ecdsa(signatures) = &sigs[0].signatures {
@@ -1568,7 +1589,7 @@ mod test {
         let secp = Secp256k1::new();
         let (psbt, key_map) = keyed_psbt();
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs[0].index, 0);
         assert_eq!(sigs.len(), 1);
@@ -1581,7 +1602,7 @@ mod test {
         let secp = Secp256k1::new();
         let (psbt, key_map) = keyed_psbt();
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
         let psbt = signer.apply(sigs).unwrap().psbt();
@@ -1595,7 +1616,7 @@ mod test {
         witness_only(&mut psbt);
 
         // Strict: a witness-only non-P2TR input cannot be verified.
-        let signer = Signer::new(psbt.clone().try_resolve().unwrap());
+        let signer = Signer::new(psbt.clone().try_resolve().unwrap()).unwrap();
         assert_eq!(
             signer.signing_set([0]).unwrap_err(),
             SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
@@ -1614,7 +1635,7 @@ mod test {
         let (mut psbt, key_map) = keyed_psbt();
         witness_only(&mut psbt);
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp).unwrap();
         assert_eq!(sigs.len(), 1);
     }
@@ -1623,7 +1644,7 @@ mod test {
     fn bindable_sign_input_reports_out_of_bounds() {
         let (psbt, _key_map) = keyed_psbt();
 
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         assert_eq!(
             signer.signing_set([1]).unwrap_err(),
             SignError::IndexOutOfBounds(IndexOutOfBoundsError::Inputs { index: 1, length: 1 })
@@ -1634,7 +1655,7 @@ mod test {
     fn apply_rejects_out_of_bounds_index_even_when_empty() {
         // An entry with no signatures is skipped only after its index is bounds-checked.
         let (psbt, _) = keyed_psbt();
-        let signer = Signer::new(psbt.try_resolve().unwrap());
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let empty = InputSigs { index: 1, signatures: TypedSigs::Ecdsa(vec![]) };
         assert!(empty.is_empty());
         assert_eq!(empty.len(), 0);

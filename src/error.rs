@@ -168,6 +168,11 @@ pub enum SignError {
         /// Input indices that produced no signatures.
         indices: Vec<usize>,
     },
+    /// The output at index has an empty script pubkey.
+    MissingOutputScript {
+        /// Index of the offending output.
+        index: usize,
+    },
 }
 
 impl fmt::Display for SignError {
@@ -207,6 +212,8 @@ impl fmt::Display for SignError {
                 write!(f, "taproot internal key did not match the output key in the script_pubkey"),
             Self::NotSigned { indices } =>
                 write!(f, "no signatures produced for input indices: {indices:?}"),
+            Self::MissingOutputScript { index } =>
+                write!(f, "output at index {} is missing the script pubkey", index),
         }
     }
 }
@@ -239,7 +246,8 @@ impl std::error::Error for SignError {
             | Self::SighashMismatch
             | Self::SighashSingleMissingOutput
             | Self::TaprootInternalKeyMismatch
-            | Self::NotSigned { .. } => None,
+            | Self::NotSigned { .. }
+            | Self::MissingOutputScript { .. } => None,
         }
     }
 }

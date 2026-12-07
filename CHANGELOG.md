@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Breaking: `Signer::new` and `Updater::signer` now return a `Result`: they reject PSBTs with
+  outputs missing the script pubkey (`SignError::MissingOutputScript`).
 - Patched memory exhaustion attack vector in `DleqProof` serde deserializer by limiting the allowed input size.
 - `Constructor` rejects new inputs which changes the resolved locktime of a PSBT which already has signatures.
 - Fix `witness_size` to account for per-item compact size prefixes, preventing

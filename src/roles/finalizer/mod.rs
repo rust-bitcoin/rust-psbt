@@ -249,7 +249,8 @@ mod tests {
     fn sign(psbt: Psbt) -> Psbt {
         let secp = Secp256k1::new();
         let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
-        let signer = Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"));
+        let signer = Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"))
+            .expect("test env, psbt should be signable");
         let sigs = signer
             .signing_all_unchecked()
             .expect("test env, inputs should be well formed")

@@ -74,7 +74,7 @@ fn p2wpkh() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sign and finalize the PSBT.
 
-    let signer = Signer::new(psbt.try_resolve()?);
+    let signer = Signer::new(psbt.try_resolve()?)?;
     let sigs = signer
         .signing_all_unchecked()
         .expect("inputs are well formed")
@@ -161,7 +161,7 @@ fn p2pkh() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sign and finalize the PSBT.
 
-    let signer = Signer::new(psbt.try_resolve()?);
+    let signer = Signer::new(psbt.try_resolve()?)?;
     let sigs = signer
         .signing_all_unchecked()
         .expect("inputs are well formed")
@@ -271,7 +271,7 @@ fn multiple_inputs() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sign and finalize the PSBT.
 
-    let signer = Signer::new(psbt.try_resolve()?);
+    let signer = Signer::new(psbt.try_resolve()?)?;
     let sigs = signer
         .signing_all_unchecked()
         .expect("inputs are well formed")
@@ -361,7 +361,7 @@ fn p2sh_p2wpkh() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sign and finalize the PSBT.
 
-    let signer = Signer::new(psbt.try_resolve()?);
+    let signer = Signer::new(psbt.try_resolve()?)?;
     let sigs = signer
         .signing_all_unchecked()
         .expect("inputs are well formed")
@@ -445,7 +445,7 @@ fn no_change() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sign and finalize the PSBT.
 
-    let signer = Signer::new(psbt.try_resolve()?);
+    let signer = Signer::new(psbt.try_resolve()?)?;
     let sigs = signer
         .signing_all_unchecked()
         .expect("inputs are well formed")
@@ -554,7 +554,7 @@ fn p2wsh_2of2_multisig() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sign and finalize the PSBT.
 
-    let signer = Signer::new(psbt.try_resolve()?);
+    let signer = Signer::new(psbt.try_resolve()?)?;
     let sigs = signer
         .signing_all_unchecked()
         .expect("inputs are well formed")
