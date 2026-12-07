@@ -176,4 +176,20 @@ mod tests {
         assert_eq!(slice.len(), 64);
         assert_eq!(slice, &bytes);
     }
+
+    #[test]
+    fn read_limit_lifecycle() {
+        use crate::encoding::encode_to_vec;
+
+        let proof = DleqProof::from([0x42; 64]);
+        let bytes = encode_to_vec(&proof);
+        assert_eq!(bytes.len(), 64, "DleqProof encodes as 64 raw bytes");
+
+        let mut decoder = DleqProofDecoder::default();
+        assert_eq!(decoder.read_limit(), 64, "fresh decoder should request 64 bytes");
+
+        let mut remaining = &bytes[..];
+        assert!(decoder.push_bytes(&mut remaining).unwrap().is_ready());
+        assert_eq!(decoder.read_limit(), 0, "completed decoder should request no bytes");
+    }
 }

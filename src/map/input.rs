@@ -3826,4 +3826,12 @@ mod test {
             assert_eq!(input.witness_script, None);
         }
     }
+
+    #[cfg(feature = "miniscript")]
+    #[test]
+    fn has_funding_utxo_requires_utxo_data() {
+        // A bare input with no UTXO data cannot have funding.
+        let input = Input::new(&out_point());
+        assert!(!input.has_funding_utxo());
+    }
 }

@@ -148,3 +148,38 @@ impl Decoder for SpV0LabelDecoder {
 impl PsbtDecode for SpV0Label {
     type Decoder = SpV0LabelDecoder;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sp_v0_info_read_limit_lifecycle() {
+        use crate::encoding::encode_to_vec;
+
+        let key = CompressedPublicKey::from_slice(&[2; 33]).expect("valid compressed public key");
+        let info = SpV0Info::new(key, key);
+        let bytes = encode_to_vec(&info);
+        assert_eq!(bytes.len(), 66, "SpV0Info encodes as 66 raw bytes");
+
+        let mut decoder = SpV0InfoDecoder::default();
+        assert_eq!(decoder.read_limit(), 66, "fresh decoder should request 66 bytes");
+
+        let mut remaining = &bytes[..];
+        assert!(decoder.push_bytes(&mut remaining).unwrap().is_ready());
+        assert_eq!(decoder.read_limit(), 0, "completed decoder should request no bytes");
+    }
+
+    #[test]
+    fn sp_v0_label_read_limit_lifecycle() {
+        let bytes = 42u32.to_le_bytes();
+        assert_eq!(bytes.len(), 4, "SpV0Label encodes as 4 raw bytes");
+
+        let mut decoder = SpV0LabelDecoder::default();
+        assert_eq!(decoder.read_limit(), 4, "fresh decoder should request 4 bytes");
+
+        let mut remaining = &bytes[..];
+        assert!(decoder.push_bytes(&mut remaining).unwrap().is_ready());
+        assert_eq!(decoder.read_limit(), 0, "completed decoder should request no bytes");
+    }
+}

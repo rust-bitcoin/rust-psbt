@@ -706,4 +706,14 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn read_limit_lifecycle() {
+        let mut decoder = OutputMapDecoder::default();
+        assert_eq!(decoder.read_limit(), 1, "fresh decoder should request 1 byte for separator");
+
+        let mut bytes: &[u8] = &[crate::consts::PSBT_SEPARATOR];
+        assert!(decoder.push_bytes(&mut bytes).unwrap().is_ready());
+        assert_eq!(decoder.read_limit(), 0, "completed decoder should request no bytes");
+    }
 }

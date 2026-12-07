@@ -297,7 +297,9 @@ mod tests {
         // Version 1, no inputs, no outputs, lock time 0.
         let mut bytes: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         let mut decoder = UnsignedTxDecoder::default();
+        assert_ne!(decoder.read_limit(), 0, "fresh decoder should request bytes");
         decoder.push_bytes(&mut bytes).expect("version 1 is a valid transaction version");
+        assert_eq!(decoder.read_limit(), 0, "completed decoder should request no bytes");
         let tx = decoder.end().expect("unsigned tx is complete");
         assert_eq!(tx.version, transaction::Version::ONE);
         assert!(tx.inputs.is_empty() && tx.outputs.is_empty());
