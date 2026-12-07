@@ -25,8 +25,22 @@ cargo rbmt fmt
 
 Some helpful [cargo aliases](.cargo/config.toml) follow the comma-prefix convention.
 
+### Mutant Tests
+
+[`cargo-mutants`](https://mutants.rs/) finds gaps in our tests. CI checks for
+new mutants on every PR. Running `cargo rbmt tools` will install the correct
+version locally.
+
+**Changes on branch**:
+
 ```bash
-cargo ,mutants -- -- -Z unstable-options --fail-fast
+git diff master... | cargo ,mutants --in-diff /dev/stdin -- -- -Z unstable-options --fail-fast
+```
+
+**Single file**:
+
+```bash
+cargo ,mutants --file "src/consts.rs" -- -- -Z unstable-options --fail-fast
 ```
 
 ### Integration Tests with Bitcoin Core
