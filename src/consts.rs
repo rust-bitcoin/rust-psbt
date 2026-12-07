@@ -5,8 +5,6 @@
 //! [BIP-174]: <https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki>
 //! [BIP-370]: <https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki>
 
-#![allow(dead_code)]
-
 /// Encoding only: The record separator.
 ///
 /// Notice this field differs from PSBT_GLOBAL_UNSIGNED_TX in that this is only used as separator,
@@ -121,80 +119,3 @@ pub(crate) const PSBT_OUT_SP_V0_INFO: u64 = 0x09;
 pub(crate) const PSBT_OUT_SP_V0_LABEL: u64 = 0x0A;
 /// Type: Proprietary Use Type PSBT_OUT_PROPRIETARY = 0xFC
 pub(crate) const PSBT_OUT_PROPRIETARY: u64 = 0xFC;
-
-/// Converts a global key type value consts to a string, useful for debugging.
-pub(crate) fn psbt_global_key_type_value_to_str(v: u64) -> &'static str {
-    match v {
-        PSBT_GLOBAL_UNSIGNED_TX => "PSBT_GLOBAL_UNSIGNED_TX",
-        PSBT_GLOBAL_XPUB => "PSBT_GLOBAL_XPUB",
-        PSBT_GLOBAL_TX_VERSION => "PSBT_GLOBAL_TX_VERSION",
-        PSBT_GLOBAL_FALLBACK_LOCKTIME => "PSBT_GLOBAL_FALLBACK_LOCKTIME",
-        PSBT_GLOBAL_INPUT_COUNT => "PSBT_GLOBAL_INPUT_COUNT",
-        PSBT_GLOBAL_OUTPUT_COUNT => "PSBT_GLOBAL_OUTPUT_COUNT",
-        PSBT_GLOBAL_TX_MODIFIABLE => "PSBT_GLOBAL_TX_MODIFIABLE",
-        #[cfg(feature = "silent-payments")]
-        PSBT_GLOBAL_SP_ECDH_SHARE => "PSBT_GLOBAL_SP_ECDH_SHARE",
-        #[cfg(feature = "silent-payments")]
-        PSBT_GLOBAL_SP_DLEQ => "PSBT_GLOBAL_SP_DLEQ",
-        PSBT_GLOBAL_VERSION => "PSBT_GLOBAL_VERSION",
-        PSBT_GLOBAL_PROPRIETARY => "PSBT_GLOBAL_PROPRIETARY",
-        _ => "unknown PSBT_GLOBAL_ key type value",
-    }
-}
-
-/// Converts an input key type value consts to a string, useful for debugging.
-pub(crate) fn psbt_in_key_type_value_to_str(v: u64) -> &'static str {
-    match v {
-        PSBT_IN_NON_WITNESS_UTXO => "PSBT_IN_NON_WITNESS_UTXO",
-        PSBT_IN_WITNESS_UTXO => "PSBT_IN_WITNESS_UTXO",
-        PSBT_IN_PARTIAL_SIG => "PSBT_IN_PARTIAL_SIG",
-        PSBT_IN_SIGHASH_TYPE => "PSBT_IN_SIGHASH_TYPE",
-        PSBT_IN_REDEEM_SCRIPT => "PSBT_IN_REDEEM_SCRIPT",
-        PSBT_IN_WITNESS_SCRIPT => "PSBT_IN_WITNESS_SCRIPT",
-        PSBT_IN_BIP32_DERIVATION => "PSBT_IN_BIP32_DERIVATION",
-        PSBT_IN_FINAL_SCRIPTSIG => "PSBT_IN_FINAL_SCRIPTSIG",
-        PSBT_IN_FINAL_SCRIPTWITNESS => "PSBT_IN_FINAL_SCRIPTWITNESS",
-        PSBT_IN_POR_COMMITMENT => "PSBT_IN_POR_COMMITMENT",
-        PSBT_IN_RIPEMD160 => "PSBT_IN_RIPEMD160",
-        PSBT_IN_SHA256 => "PSBT_IN_SHA256",
-        PSBT_IN_HASH160 => "PSBT_IN_HASH160",
-        PSBT_IN_HASH256 => "PSBT_IN_HASH256",
-        PSBT_IN_PREVIOUS_TXID => "PSBT_IN_PREVIOUS_TXID",
-        PSBT_IN_OUTPUT_INDEX => "PSBT_IN_OUTPUT_INDEX",
-        PSBT_IN_SEQUENCE => "PSBT_IN_SEQUENCE",
-        PSBT_IN_REQUIRED_TIME_LOCKTIME => "PSBT_IN_REQUIRED_TIME_LOCKTIME",
-        PSBT_IN_REQUIRED_HEIGHT_LOCKTIME => "PSBT_IN_REQUIRED_HEIGHT_LOCKTIME",
-        PSBT_IN_TAP_KEY_SIG => "PSBT_IN_TAP_KEY_SIG",
-        PSBT_IN_TAP_SCRIPT_SIG => "PSBT_IN_TAP_SCRIPT_SIG",
-        PSBT_IN_TAP_LEAF_SCRIPT => "PSBT_IN_TAP_LEAF_SCRIPT",
-        PSBT_IN_TAP_BIP32_DERIVATION => "PSBT_IN_TAP_BIP32_DERIVATION",
-        PSBT_IN_TAP_INTERNAL_KEY => "PSBT_IN_TAP_INTERNAL_KEY",
-        PSBT_IN_TAP_MERKLE_ROOT => "PSBT_IN_TAP_MERKLE_ROOT",
-        #[cfg(feature = "silent-payments")]
-        PSBT_IN_SP_ECDH_SHARE => "PSBT_IN_SP_ECDH_SHARE",
-        #[cfg(feature = "silent-payments")]
-        PSBT_IN_SP_DLEQ => "PSBT_IN_SP_DLEQ",
-        PSBT_IN_PROPRIETARY => "PSBT_IN_PROPRIETARY",
-        _ => "unknown PSBT_IN_ key type value",
-    }
-}
-
-/// Converts an output key type value consts to a string, useful for debugging.
-pub(crate) fn psbt_out_key_type_value_to_str(v: u64) -> &'static str {
-    match v {
-        PSBT_OUT_REDEEM_SCRIPT => "PSBT_OUT_REDEEM_SCRIPT",
-        PSBT_OUT_WITNESS_SCRIPT => "PSBT_OUT_WITNESS_SCRIPT",
-        PSBT_OUT_BIP32_DERIVATION => "PSBT_OUT_BIP32_DERIVATION",
-        PSBT_OUT_AMOUNT => "PSBT_OUT_AMOUNT",
-        PSBT_OUT_SCRIPT => "PSBT_OUT_SCRIPT",
-        PSBT_OUT_TAP_INTERNAL_KEY => "PSBT_OUT_TAP_INTERNAL_KEY",
-        PSBT_OUT_TAP_TREE => "PSBT_OUT_TAP_TREE",
-        PSBT_OUT_TAP_BIP32_DERIVATION => "PSBT_OUT_TAP_BIP32_DERIVATION",
-        #[cfg(feature = "silent-payments")]
-        PSBT_OUT_SP_V0_INFO => "PSBT_OUT_SP_V0_INFO",
-        #[cfg(feature = "silent-payments")]
-        PSBT_OUT_SP_V0_LABEL => "PSBT_OUT_SP_V0_LABEL",
-        PSBT_OUT_PROPRIETARY => "PSBT_OUT_PROPRIETARY",
-        _ => "unknown PSBT_OUT_ key type value",
-    }
-}
