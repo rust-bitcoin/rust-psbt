@@ -23,7 +23,7 @@ mod satisfy;
 
 use alloc::vec::Vec;
 
-use bitcoin::consensus::encode::VarInt;
+use bitcoin_consensus_encoding::CompactSizeEncoder;
 use miniscript::miniscript::satisfy::Placeholder;
 use miniscript::MiniscriptKey;
 
@@ -68,13 +68,11 @@ pub(crate) fn witness_size<T: ItemSize>(wit: &[T]) -> usize {
     wit.iter()
         .map(|item| {
             let raw_size = item.size();
-            raw_size + varint_len(raw_size)
+            raw_size + CompactSizeEncoder::encoded_size(raw_size)
         })
         .sum::<usize>()
-        + varint_len(wit.len())
+        + CompactSizeEncoder::encoded_size(wit.len())
 }
-
-pub(crate) fn varint_len(n: usize) -> usize { VarInt(n as u64).size() }
 
 #[cfg(test)]
 mod tests {
