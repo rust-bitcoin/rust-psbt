@@ -584,4 +584,32 @@ mod tests {
         let degraded = PsbtV0::from_psbt(psbt).unwrap().degraded();
         assert_eq!(degraded.sp_dropped_inputs, 1);
     }
+
+    #[test]
+    fn read_limit_lifecycle() {
+        let mut decoder = PsbtV0Decoder::default();
+        // Fresh decoder has a 4-byte ArrayDecoder for the magic "psbt".
+        assert_eq!(decoder.read_limit(), 4, "fresh decoder should request magic bytes");
+
+        // Push only 3 bytes of magic. Decoder should ask for more.
+        let mut partial: &[u8] = &[0x70, 0x73, 0x62];
+        assert!(
+            decoder.push_bytes(&mut partial).unwrap().needs_more(),
+            "partial magic should require more bytes",
+        );
+
+        // Push the 4th magic byte. Decoder transitions to Separator stage.
+        let mut magic: &[u8] = &[0x74];
+        assert!(
+            decoder.push_bytes(&mut magic).unwrap().needs_more(),
+            "needs more after completing magic",
+        );
+        assert_eq!(decoder.read_limit(), 1, "separator stage should request 1 byte");
+
+        // Push the PSBT separator. Decoder transitions to Global stage.
+        let mut sep: &[u8] = &[PSBT_SEPARATOR];
+        assert!(decoder.push_bytes(&mut sep).unwrap().needs_more(), "needs more after separator",);
+        // A fresh GlobalMapDecoder reports 1 byte for its internal separator/key handling.
+        assert_eq!(decoder.read_limit(), 1, "global map stage should request 1 byte");
+    }
 }

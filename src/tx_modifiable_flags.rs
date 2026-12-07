@@ -514,4 +514,19 @@ mod tests {
         let decoded: TxModifiableFlags = decode_from_slice(&encoded).unwrap();
         assert_eq!(decoded, original);
     }
+
+    #[test]
+    fn read_limit_lifecycle() {
+        use crate::encoding::encode_to_vec;
+
+        let flags = TxModifiableFlags::with_all_modifiable();
+        let bytes = encode_to_vec(&flags);
+
+        let mut decoder = TxModifiableFlagsDecoder::default();
+        assert_eq!(decoder.read_limit(), 1, "fresh decoder should request 1 byte");
+
+        let mut remaining = &bytes[..];
+        assert!(decoder.push_bytes(&mut remaining).unwrap().is_ready());
+        assert_eq!(decoder.read_limit(), 0, "completed decoder should request no bytes");
+    }
 }
