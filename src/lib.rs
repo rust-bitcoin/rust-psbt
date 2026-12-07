@@ -7,15 +7,15 @@
 //!
 //! # Supported BIPs
 //!
-//! | BIP       | Description             | Status                           |
-//! |-----------|-------------------------|----------------------------------|
-//! | [BIP-127] | Proof of Reserves       | Full                             |
-//! | [BIP-174] | Version 0               | Codecs Only                      |
-//! | [BIP-370] | Version 2               | Full                             |
-//! | [BIP-371] | Taproot Fields          | Full                             |
-//! | [BIP-373] | MuSig Fields            | Experimental (`musig`)           |
-//! | [BIP-375] | Receive Silent Payments | Experimental (`silent-payments`) |
-//! | [BIP-376] | Spend Silent Payments   | Planned                          |
+//! | BIP       | Description            | Status                           |
+//! |-----------|------------------------|----------------------------------|
+//! | [BIP-127] | Proof of Reserves      | Full                             |
+//! | [BIP-174] | Version 0              | Codecs Only                      |
+//! | [BIP-370] | Version 2              | Full                             |
+//! | [BIP-371] | Taproot Fields         | Full                             |
+//! | [BIP-373] | MuSig Fields           | Experimental (`musig`)           |
+//! | [BIP-375] | Create Silent Payments | Experimental (`silent-payments`) |
+//! | [BIP-376] | Spend Silent Payments  | Planned                          |
 //!
 //! # Serialization
 //!
