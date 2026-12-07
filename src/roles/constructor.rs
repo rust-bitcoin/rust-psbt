@@ -67,6 +67,14 @@ pub enum ConstructError {
     },
     /// A conflicting lock-time requirement was detected between inputs.
     LockTime(DetermineLockTimeError),
+    /// Adding the input changed the transaction's lock time while existing inputs carry
+    /// signatures, which would invalidate them.
+    LockTimeChanged {
+        /// The lock time before the input was added.
+        expected: absolute::LockTime,
+        /// The lock time the PSBT would resolve to with the input added.
+        actual: absolute::LockTime,
+    },
     /// The output violates BIP-370 or BIP-375 output rules.
     Output(output::ValidationError),
 }
@@ -87,6 +95,10 @@ impl fmt::Display for ConstructError {
                 "output count mismatch: global declares {declared} outputs but {actual} output maps are present",
             ),
             Self::LockTime(ref e) => write_err!(f, "lock time"; e),
+            Self::LockTimeChanged { ref expected, ref actual } => write!(
+                f,
+                "adding the input changed the lock time from {expected} to {actual} while existing inputs have signatures",
+            ),
             Self::Output(ref e) => write_err!(f, "output validation"; e),
         }
     }
@@ -101,7 +113,8 @@ impl std::error::Error for ConstructError {
             Self::InputsNotModifiable
             | Self::OutputsNotModifiable
             | Self::InputCountMismatch { .. }
-            | Self::OutputCountMismatch { .. } => None,
+            | Self::OutputCountMismatch { .. }
+            | Self::LockTimeChanged { .. } => None,
         }
     }
 }
@@ -129,6 +142,18 @@ pub struct Constructor<T>(
 );
 
 impl<T: Mod> Constructor<T> {
+    fn push_input(mut self, input: Input) -> Result<Self, ConstructError> {
+        let has_sigs = self.0.inputs.iter().any(Input::has_signature_data);
+        self.0.inputs.push(input);
+        self.0.global.input_count = Count::from(self.0.inputs.len());
+        let lock_time = self.0.determine_lock_time().map_err(ConstructError::LockTime)?;
+        if has_sigs && lock_time != self.1 {
+            return Err(ConstructError::LockTimeChanged { expected: self.1, actual: lock_time });
+        }
+        self.1 = lock_time;
+        Ok(self)
+    }
+
     /// Validates both declared counts match the actual maps.
     fn validate(psbt: Psbt) -> Result<(Psbt, absolute::LockTime), ConstructError> {
         let declared_inputs = usize::from(psbt.global.input_count);
@@ -183,12 +208,10 @@ impl Constructor<Modifiable> {
     ///
     /// Returns [`ConstructError::LockTime`] if the new input's lock-time requirement conflicts
     /// with a requirement already imposed by a previously added input.
-    pub fn input(mut self, input: Input) -> Result<Self, ConstructError> {
-        self.0.inputs.push(input);
-        self.0.global.input_count = Count::from(self.0.inputs.len());
-        self.1 = self.0.determine_lock_time().map_err(ConstructError::LockTime)?;
-        Ok(self)
-    }
+    ///
+    /// Returns [`ConstructError::LockTimeChanged`] if adding the input changes the
+    /// effective lock time while any existing input carries signature data.
+    pub fn input(self, input: Input) -> Result<Self, ConstructError> { self.push_input(input) }
 
     /// Adds an output to the PSBT.
     ///
@@ -240,12 +263,10 @@ impl Constructor<InputsOnlyModifiable> {
     ///
     /// Returns [`ConstructError::LockTime`] if the new input's lock-time requirement conflicts
     /// with a requirement already imposed by a previously added input.
-    pub fn input(mut self, input: Input) -> Result<Self, ConstructError> {
-        self.0.inputs.push(input);
-        self.0.global.input_count = Count::from(self.0.inputs.len());
-        self.1 = self.0.determine_lock_time().map_err(ConstructError::LockTime)?;
-        Ok(self)
-    }
+    ///
+    /// Returns [`ConstructError::LockTimeChanged`] if adding the input changes the
+    /// effective lock time while any existing input carries signature data.
+    pub fn input(self, input: Input) -> Result<Self, ConstructError> { self.push_input(input) }
 
     /// Marks that the PSBT can not have any more inputs added to it.
     ///
@@ -306,10 +327,11 @@ mod tests {
     use alloc::vec;
 
     use bitcoin::hashes::Hash;
-    use bitcoin::{OutPoint, Txid};
+    use bitcoin::{OutPoint, ScriptBuf, Txid};
 
     use super::*;
     use crate::input::Input;
+    use crate::{InputBuilder, RequiredHeightLockTime};
 
     fn dummy_input() -> Input { Input::new(&OutPoint { txid: Txid::all_zeros(), vout: 0 }) }
 
@@ -439,5 +461,183 @@ mod tests {
 
         assert!(!closed.0.global.tx_modifiable_flags.is_outputs_modifiable());
         assert!(!closed.0.global.tx_modifiable_flags.is_inputs_modifiable());
+    }
+
+    #[test]
+    fn rejects_lock_time_change_when_existing_input_is_signed() {
+        let unsigned = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(100).unwrap(),
+            )
+            .build();
+        let mut signed = unsigned.clone();
+        signed.final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+        let later = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(200).unwrap(),
+            )
+            .build();
+
+        let constructor = Constructor::<Modifiable>::default()
+            .input(unsigned.clone())
+            .expect("lock time")
+            .input(signed)
+            .expect("lock time")
+            .input(unsigned)
+            .expect("unchanged lock time");
+
+        let err = constructor.input(later).unwrap_err();
+        assert!(
+            matches!(err, ConstructError::LockTimeChanged { expected, actual }
+                if expected.to_consensus_u32() == 100 && actual.to_consensus_u32() == 200),
+            "expected LockTimeChanged, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn inputs_only_constructor_rejects_lock_time_change_when_existing_input_is_signed() {
+        let unsigned = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(100).unwrap(),
+            )
+            .build();
+        let mut signed = unsigned.clone();
+        signed.final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+        let later = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(200).unwrap(),
+            )
+            .build();
+
+        let constructor = Constructor::<InputsOnlyModifiable>::default()
+            .input(signed)
+            .expect("lock time")
+            .input(unsigned)
+            .expect("unchanged lock time");
+
+        let err = constructor.input(later).unwrap_err();
+        assert!(
+            matches!(err, ConstructError::LockTimeChanged { expected, actual }
+                if expected.to_consensus_u32() == 100 && actual.to_consensus_u32() == 200),
+            "expected LockTimeChanged, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn allows_lock_time_change_without_existing_signature() {
+        let first = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(100).unwrap(),
+            )
+            .build();
+        let second = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(200).unwrap(),
+            )
+            .build();
+        let mut signed = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(300).unwrap(),
+            )
+            .build();
+        signed.final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+
+        let constructor = Constructor::<Modifiable>::default()
+            .input(first)
+            .expect("lock time")
+            .input(second)
+            .expect("existing inputs are unsigned")
+            .input(signed)
+            .expect("incoming signature data does not count");
+        assert_eq!(constructor.psbt().determine_lock_time().unwrap().to_consensus_u32(), 300);
+    }
+
+    #[test]
+    fn rejects_lock_time_change_away_from_signed_fallback() {
+        let mut signed = dummy_input();
+        signed.final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+        let later = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(30).unwrap(),
+            )
+            .build();
+
+        let constructor = Creator::new()
+            .fallback_lock_time(absolute::LockTime::from_consensus(50))
+            .constructor_modifiable()
+            .input(signed)
+            .expect("fallback applies")
+            .input(dummy_input())
+            .expect("fallback still applies");
+
+        let err = constructor.input(later).unwrap_err();
+        assert!(
+            matches!(err, ConstructError::LockTimeChanged { expected, actual }
+                if expected.to_consensus_u32() == 50 && actual.to_consensus_u32() == 30),
+            "expected LockTimeChanged, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_lock_time_type_change_when_existing_input_is_signed() {
+        // Requiring both resolves to the height, so a time-only input flips the resolved type.
+        let mut signed_both = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(100).unwrap(),
+            )
+            .minimum_required_time_based_lock_time(
+                absolute::Time::from_consensus(1_700_000_000).unwrap(),
+            )
+            .build();
+        signed_both.final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+        let time_only = InputBuilder::new(&OutPoint::null())
+            .minimum_required_time_based_lock_time(
+                absolute::Time::from_consensus(1_700_000_000).unwrap(),
+            )
+            .build();
+        let height_only = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(100).unwrap(),
+            )
+            .build();
+
+        let err = Constructor::<Modifiable>::default()
+            .input(signed_both.clone())
+            .expect("lock time")
+            .input(time_only)
+            .unwrap_err();
+        assert!(
+            matches!(err, ConstructError::LockTimeChanged { expected, actual }
+                if expected.to_consensus_u32() == 100
+                    && actual.to_consensus_u32() == 1_700_000_000),
+            "expected LockTimeChanged, got {err:?}"
+        );
+
+        let constructor = Constructor::<Modifiable>::default()
+            .input(signed_both)
+            .expect("lock time")
+            .input(height_only)
+            .expect("unchanged lock time");
+        assert_eq!(constructor.psbt().determine_lock_time().unwrap().to_consensus_u32(), 100);
+    }
+
+    #[test]
+    fn signed_input_does_not_mask_incompatible_requirements() {
+        let mut signed = InputBuilder::new(&OutPoint::null())
+            .minimum_required_height_based_lock_time(
+                RequiredHeightLockTime::from_consensus(100).unwrap(),
+            )
+            .build();
+        signed.final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+        let time_only = InputBuilder::new(&OutPoint::null())
+            .minimum_required_time_based_lock_time(
+                absolute::Time::from_consensus(1_700_000_000).unwrap(),
+            )
+            .build();
+
+        let constructor = Constructor::<Modifiable>::default().input(signed).expect("lock time");
+
+        let err = constructor.input(time_only).unwrap_err();
+        assert!(matches!(err, ConstructError::LockTime(_)), "expected LockTime, got {err:?}");
     }
 }
