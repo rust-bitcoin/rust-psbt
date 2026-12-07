@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `Finalizer::new` now fails with `FinalizeError::MissingOutputScript` on the
+  first output with a zero length script pubkey.
 - Breaking: `Signer::new` and `Updater::signer` now return a `Result`: they reject PSBTs with
   outputs missing the script pubkey (`SignError::MissingOutputScript`).
 - Patched memory exhaustion attack vector in `DleqProof` serde deserializer by limiting the allowed input size.
