@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fix `witness_size` to account for per-item compact size prefixes, preventing
+  incorrect taproot witness ranking in pathological cases.
+
 ## [0.4.0] - 2026-12-04
 
 The 0.4.0 release is a near-complete rewrite of the crate. The role-based
