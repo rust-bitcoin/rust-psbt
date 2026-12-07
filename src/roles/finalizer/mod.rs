@@ -58,9 +58,20 @@ impl ItemSize for Vec<u8> {
     fn size(&self) -> usize { self.len() }
 }
 
-// Helper function to calculate witness size
+// Helper function to calculate witness size.
+//
+// The witness serialization format prefixes every stack item with a CompactSize
+// (varint) length, and the whole stack with a varint item count. We account for
+// all of them so the ranking used during taproot script-path selection is
+// correct for pathological cases.
 pub(crate) fn witness_size<T: ItemSize>(wit: &[T]) -> usize {
-    wit.iter().map(T::size).sum::<usize>() + varint_len(wit.len())
+    wit.iter()
+        .map(|item| {
+            let raw_size = item.size();
+            raw_size + varint_len(raw_size)
+        })
+        .sum::<usize>()
+        + varint_len(wit.len())
 }
 
 pub(crate) fn varint_len(n: usize) -> usize { VarInt(n as u64).size() }
@@ -68,13 +79,15 @@ pub(crate) fn varint_len(n: usize) -> usize { VarInt(n as u64).size() }
 #[cfg(test)]
 mod tests {
 
-    use alloc::format;
+    use alloc::{format, vec};
     use core::str::FromStr;
 
     use bitcoin::bip32::{IntoDerivationPath, Xpriv};
     use bitcoin::hashes::Hash as _;
     use bitcoin::secp256k1::Secp256k1;
-    use bitcoin::{absolute, Amount, OutPoint, PublicKey, ScriptBuf, Sequence, TxOut, Txid};
+    use bitcoin::{
+        absolute, Amount, OutPoint, PublicKey, ScriptBuf, Sequence, TxOut, Txid, Witness,
+    };
     use miniscript::{Miniscript, Segwitv0};
 
     use super::*;
@@ -647,6 +660,31 @@ mod tests {
         let v_secp = Secp256k1::verification_only();
         let result = Finalizer::new(sign(psbt).try_resolve().unwrap()).unwrap().finalize(&v_secp);
         assert!(result.is_err(), "CSV fails on an input whose sequence is final");
+    }
+
+    #[test]
+    fn witness_size_accounts_for_per_item_varint() {
+        // Ten empty items are reported as 1 (only the count varint) when
+        // per-item varints are omitted; in reality they serialize to 11 bytes.
+        let ten_empty: Vec<Vec<u8>> = (0..10).map(|_| vec![]).collect();
+        let one_short: Vec<Vec<u8>> = vec![vec![0u8; 5]];
+
+        let ten_empty_size = witness_size(&ten_empty);
+        let one_short_size = witness_size(&one_short);
+
+        // The short witness must rank smaller, not the ten-empty one.
+        assert!(
+            one_short_size < ten_empty_size,
+            "one 5-byte item ({one_short_size} b) must be smaller than ten empty items ({ten_empty_size} b)",
+        );
+
+        // Verify ten_empty matches the actual serialized witness size.
+        let wit = Witness::from_slice(&ten_empty);
+        assert_eq!(ten_empty_size, wit.size());
+
+        // Verify one_short matches the actual serialized witness size.
+        let wit = Witness::from_slice(&one_short);
+        assert_eq!(one_short_size, wit.size());
     }
 
     #[test]
