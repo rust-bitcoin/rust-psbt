@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `Extractor::new` now fails with `ExtractError::MissingOutputScript` on the
+  first output with a zero length script pubkey.
 - `Finalizer::new` now fails with `FinalizeError::MissingOutputScript` on the
   first output with a zero length script pubkey.
 - Breaking: `Signer::new` and `Updater::signer` now return a `Result`: they reject PSBTs with
