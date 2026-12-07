@@ -31,21 +31,29 @@ Some helpful [cargo aliases](.cargo/config.toml) follow the comma-prefix convent
 new mutants on every PR. Running `cargo rbmt tools` will install the correct
 version locally.
 
-**Changes on branch**:
-
 ```bash
+# Changes on a branch
 git diff master... | cargo ,mutants --in-diff /dev/stdin -- -- -Z unstable-options --fail-fast
-```
-
-**Single file**:
-
-```bash
+# Single file
 cargo ,mutants --file "src/consts.rs" -- -- -Z unstable-options --fail-fast
 ```
 
+The `-- -Z unstable-options --fail-fast` is guidance from the [mutants book](https://mutants.rs/fail-fast.html) to help speed things up.
+
+### Fuzz Tests
+
+Fuzz tests live in the [`fuzz/`](fuzz/) directory, a separate workspace to keep the tooling dependency versions from effecting tests. They use the [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz) harness. Since this a separate workspace, all fuzz commands should be run from the `fuzz/` directory.
+
+```bash
+# Run a single target for 5 minutes
+cargo ,fuzz run deserialize_v2 -- -max_total_time=300
+```
+
+If the fuzzer finds a crash, use `cargo ,fuzz fmt <target> <artifact>` to decode the input that triggered it.
+
 ### Integration Tests with Bitcoin Core
 
-The `bitcoind-tests/` package contains integration tests that run against real Bitcoin Core instances. A separate package is used so that bitcoind version flags don't pollute the rust-psbt crate. The package has its own lockfile so that it doesn't affect dependency version resolution.
+The [`bitcoind-tests/`](bitcoind-tests/) package contains integration tests that run against real Bitcoin Core instances. A separate package is used so that bitcoind version flags don't pollute the rust-psbt crate. The package has its own lockfile so that it doesn't affect dependency version resolution.
 
 ```bash
 cargo rbmt integration
