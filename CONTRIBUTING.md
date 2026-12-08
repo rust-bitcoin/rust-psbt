@@ -2,6 +2,7 @@
 
 - [Architecture Decisions](#architecture-decisions)
 - [Development Workflow](#development-workflow)
+  - [Managing Changes](#managing-changes)
   - [Mutant Tests](#mutant-tests)
   - [Fuzz Tests](#fuzz-tests)
   - [Integration Tests](#integration-tests)
@@ -35,6 +36,16 @@ cargo rbmt fmt
 
 Some helpful [cargo aliases](.cargo/config.toml) follow the comma-prefix
 convention.
+
+### Managing Changes
+
+Commit messages should follow the [Conventional Commits] spec. This allows
+tooling to help us build our [`CHANGELOG.md`](CHANGELOG.md).
+
+Notable changes are tracked in the [`CHANGELOG.md`](CHANGELOG.md) following
+the [Keep a Changelog] convention. A brief entry should be added under the
+`Unreleased` heading for user-facing changes. Internal refactors and CI-only
+changes generally don't need an entry.
 
 ### Mutant Tests
 
@@ -89,3 +100,5 @@ We follow [rust-bitcoin] policies unless otherwise stated here.
 [cargo-fuzz]: https://github.com/rust-fuzz/cargo-fuzz
 [mutants book]: https://mutants.rs/fail-fast.html
 [rbmt]: https://crates.io/crates/cargo-rbmt
+[Conventional Commits]: https://www.conventionalcommits.org/en/v1.0.0/#specification
+[Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
