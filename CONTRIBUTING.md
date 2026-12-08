@@ -2,6 +2,9 @@
 
 - [Architecture Decisions](#architecture-decisions)
 - [Development Workflow](#development-workflow)
+  - [Mutant Tests](#mutant-tests)
+  - [Fuzz Tests](#fuzz-tests)
+  - [Integration Tests](#integration-tests)
 - [Policies](#policies)
 
 We have a dedicated developer channel on IRC, #bitcoin-rust@libera.chat where
@@ -64,7 +67,7 @@ cargo ,fuzz run deserialize_v2 -- -max_total_time=300
 If the fuzzer finds a crash, use `cargo ,fuzz fmt <target> <artifact>` to decode
 the input that triggered it.
 
-### Integration Tests with Bitcoin Core
+### Integration Tests
 
 The [`bitcoind-tests/`](bitcoind-tests/) package contains integration tests
 that run against real Bitcoin Core instances. A separate package is used so that
