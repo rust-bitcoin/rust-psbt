@@ -79,21 +79,6 @@ cargo rbmt integration
 
 We follow [rust-bitcoin] policies unless otherwise stated here.
 
-### stacked attributes
-
-Use stacked attributes over `#[cfg(all(...))]` when a simple conjunction applies
-to the same item.
-
-Good:
-```rust
-#[cfg(feature = "alloc")]
-#[cfg(feature = "hex")]
-```
-Bad:
-```rust
-#[cfg(all(feature = "alloc", feature = "hex"))]
-```
-
 [ADR-0001]: docs/adr/0001_deprecate_v0_api.md
 [ADR-0002]: docs/adr/0002_signer_design.md
 [rust-bitcoin]: https://github.com/rust-bitcoin/rust-bitcoin/blob/master/CONTRIBUTING.md
