@@ -23,7 +23,7 @@ mod satisfy;
 
 use alloc::vec::Vec;
 
-use bitcoin::consensus::encode::VarInt;
+use bitcoin_consensus_encoding::CompactSizeEncoder;
 use miniscript::miniscript::satisfy::Placeholder;
 use miniscript::MiniscriptKey;
 
@@ -68,13 +68,11 @@ pub(crate) fn witness_size<T: ItemSize>(wit: &[T]) -> usize {
     wit.iter()
         .map(|item| {
             let raw_size = item.size();
-            raw_size + varint_len(raw_size)
+            raw_size + CompactSizeEncoder::encoded_size(raw_size)
         })
         .sum::<usize>()
-        + varint_len(wit.len())
+        + CompactSizeEncoder::encoded_size(wit.len())
 }
-
-pub(crate) fn varint_len(n: usize) -> usize { VarInt(n as u64).size() }
 
 #[cfg(test)]
 mod tests {
@@ -88,6 +86,7 @@ mod tests {
     use bitcoin::{
         absolute, Amount, OutPoint, PublicKey, ScriptBuf, Sequence, TxOut, Txid, Witness,
     };
+    use miniscript::miniscript::satisfy::SchnorrSigType;
     use miniscript::{Miniscript, Segwitv0};
 
     use super::*;
@@ -685,6 +684,19 @@ mod tests {
         // Verify one_short matches the actual serialized witness size.
         let wit = Witness::from_slice(&one_short);
         assert_eq!(one_short_size, wit.size());
+    }
+
+    #[test]
+    fn witness_size_adds_op_push_byte_for_schnorr_sig() {
+        let pk = PublicKey::from_slice(&[2u8; 33]).unwrap();
+        let placeholder = Placeholder::<PublicKey>::SchnorrSigPk(
+            pk,
+            SchnorrSigType::KeySpend { merkle_root: None },
+            64,
+        );
+        let size = witness_size(&[placeholder]);
+        // 65 bytes item + 1 byte varint for item length + 1 byte varint for stack count.
+        assert_eq!(size, 67);
     }
 
     #[test]

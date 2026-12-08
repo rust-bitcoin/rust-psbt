@@ -131,9 +131,18 @@ fn try_vec_as_preimage32(vec: &Vec<u8>) -> Option<Preimage32> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
-    use crate::bitcoin::{self, absolute, OutPoint, Sequence};
+    use crate::bitcoin::bip32::{DerivationPath, Fingerprint};
+    use crate::bitcoin::hashes::{hash160, ripemd160, sha256, sha256d, Hash};
+    use crate::bitcoin::key::XOnlyPublicKey;
+    use crate::bitcoin::taproot::{self, ControlBlock, LeafVersion, TapLeafHash};
+    use crate::bitcoin::{
+        self, absolute, ecdsa, secp256k1, OutPoint, PublicKey, ScriptBuf, Sequence,
+    };
     use crate::map::input::Input;
+    use crate::miniscript::{hash256, SigType};
 
     type Pk = bitcoin::PublicKey;
 
@@ -166,5 +175,154 @@ mod tests {
     fn check_older_accepts_sufficient_sequence() {
         // CSV is enabled and the sequence meets the required lock time.
         assert_check_older(true, Some(Sequence::from_consensus(10)), 10);
+    }
+
+    #[test]
+    fn try_vec_as_preimage32_rejects_wrong_length() {
+        assert!(try_vec_as_preimage32(&vec![0x42u8; 32]).is_some());
+        assert_eq!(try_vec_as_preimage32(&vec![0x42u8; 31]), None);
+        assert_eq!(try_vec_as_preimage32(&vec![0x42u8; 33]), None);
+    }
+
+    #[test]
+    fn lookup_tap_key_spend_sig_finds_matching_key() {
+        let xonly = XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap();
+        let pk = PublicKey::from_slice(&{
+            let mut b = [0u8; 33];
+            b[0] = 0x02;
+            b[1..].copy_from_slice(&[2u8; 32]);
+            b
+        })
+        .unwrap();
+        let sig = taproot::Signature {
+            signature: secp256k1::schnorr::Signature::from_slice(&[1u8; 64]).unwrap(),
+            sighash_type: bitcoin::TapSighashType::Default,
+        };
+        let mut input = Input::new(&OutPoint::null());
+        input.tap_internal_key = Some(xonly);
+        input.tap_key_sig = Some(sig);
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert_eq!(
+            <InputSatisfier as Satisfier<Pk>>::lookup_tap_key_spend_sig(&sat, &pk),
+            Some(sig),
+        );
+    }
+
+    #[test]
+    fn lookup_tap_control_block_map_returns_some_when_nonempty() {
+        let xonly = XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap();
+        let cb_bytes = {
+            let mut v = vec![0x01u8];
+            v.extend_from_slice(&crate::encoding::encode_to_vec(&xonly));
+            v
+        };
+        let cb = ControlBlock::decode(&cb_bytes).unwrap();
+        let mut input = Input::new(&OutPoint::null());
+        input.tap_scripts.insert(cb, (ScriptBuf::new(), LeafVersion::TapScript));
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert!(<InputSatisfier as Satisfier<Pk>>::lookup_tap_control_block_map(&sat).is_some());
+    }
+
+    #[test]
+    fn lookup_raw_pkh_ecdsa_sig_finds_matching_pubkey_hash() {
+        let pk = PublicKey::from_slice(&[2u8; 33]).unwrap();
+        let sig = ecdsa::Signature {
+            signature: secp256k1::ecdsa::Signature::from_compact(&[1u8; 64]).unwrap(),
+            sighash_type: bitcoin::EcdsaSighashType::All,
+        };
+        let mut input = Input::new(&OutPoint::null());
+        input.partial_sigs.insert(pk, sig);
+        let pkh = pk.to_pubkeyhash(SigType::Ecdsa);
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert_eq!(
+            <InputSatisfier as Satisfier<Pk>>::lookup_raw_pkh_ecdsa_sig(&sat, &pkh),
+            Some((pk, sig)),
+        );
+    }
+
+    #[test]
+    fn lookup_raw_pkh_pk_finds_matching_pubkey_hash() {
+        let pk = PublicKey::from_slice(&[2u8; 33]).unwrap();
+        let ks = (Fingerprint::from([0u8; 4]), DerivationPath::master());
+        let mut input = Input::new(&OutPoint::null());
+        input.bip32_derivations.insert(pk, ks);
+        let pkh = pk.to_pubkeyhash(SigType::Ecdsa);
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_raw_pkh_pk(&sat, &pkh), Some(pk),);
+    }
+
+    #[test]
+    fn lookup_raw_pkh_tap_leaf_script_sig_finds_matching_entry() {
+        let xonly = XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap();
+        let leaf = TapLeafHash::from_byte_array([0xAAu8; 32]);
+        let sig = taproot::Signature {
+            signature: secp256k1::schnorr::Signature::from_slice(&[1u8; 64]).unwrap(),
+            sighash_type: bitcoin::TapSighashType::Default,
+        };
+        let mut input = Input::new(&OutPoint::null());
+        input.tap_script_sigs.insert((xonly, leaf), sig);
+        let pkh = xonly.to_pubkeyhash(SigType::Schnorr);
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        // Both conditions match, returns Some.
+        assert_eq!(
+            <InputSatisfier as Satisfier<Pk>>::lookup_raw_pkh_tap_leaf_script_sig(
+                &sat,
+                &(pkh, leaf),
+            ),
+            Some((xonly, sig)),
+        );
+        // Only pkh matches, leaf differs, returns None (catches && to ||).
+        let other_leaf = TapLeafHash::from_byte_array([0xFFu8; 32]);
+        assert_eq!(
+            <InputSatisfier as Satisfier<Pk>>::lookup_raw_pkh_tap_leaf_script_sig(
+                &sat,
+                &(pkh, other_leaf),
+            ),
+            None,
+        );
+    }
+
+    #[test]
+    fn lookup_hash160_finds_preimage() {
+        let preimage = [0x42u8; 32];
+        let hash = hash160::Hash::hash(&preimage);
+        let mut input = Input::new(&OutPoint::null());
+        input.hash160_preimages.insert(hash, preimage.to_vec()).unwrap();
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_hash160(&sat, &hash), Some(preimage),);
+    }
+
+    #[test]
+    fn lookup_sha256_finds_preimage() {
+        let preimage = [0x42u8; 32];
+        let hash = sha256::Hash::hash(&preimage);
+        let mut input = Input::new(&OutPoint::null());
+        input.sha256_preimages.insert(hash, preimage.to_vec()).unwrap();
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_sha256(&sat, &hash), Some(preimage),);
+    }
+
+    #[test]
+    fn lookup_hash256_finds_preimage() {
+        let preimage = [0x42u8; 32];
+        let sha256d_hash = sha256d::Hash::hash(&preimage);
+        let hash = hash256::Hash::from_raw_hash(sha256d_hash);
+        let mut input = Input::new(&OutPoint::null());
+        input.hash256_preimages.insert(sha256d_hash, preimage.to_vec()).unwrap();
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_hash256(&sat, &hash), Some(preimage),);
+    }
+
+    #[test]
+    fn lookup_ripemd160_finds_preimage() {
+        let preimage = [0x42u8; 32];
+        let hash = ripemd160::Hash::hash(&preimage);
+        let mut input = Input::new(&OutPoint::null());
+        input.ripemd160_preimages.insert(hash, preimage.to_vec()).unwrap();
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        assert_eq!(
+            <InputSatisfier as Satisfier<Pk>>::lookup_ripemd160(&sat, &hash),
+            Some(preimage),
+        );
     }
 }
