@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `Constructor` rejects new inputs which changes the resolved locktime of a PSBT which already has signatures.
 - Fix `witness_size` to account for per-item compact size prefixes, preventing
   incorrect taproot witness ranking in pathological cases.
 
