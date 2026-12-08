@@ -53,6 +53,14 @@ impl<'de> serde::Deserialize<'de> for DleqProof {
                     E: serde::de::Error,
                 {
                     use bitcoin::hex::FromHex;
+
+                    if s.len() != 128 {
+                        return Err(E::custom(format!(
+                            "expected a 128-character hex string (64 bytes), got {} bytes",
+                            s.len()
+                        )));
+                    }
+
                     let vec = Vec::<u8>::from_hex(s).map_err(E::custom)?;
                     DleqProof::try_from(vec).map_err(|e| {
                         E::custom(format!("expected {} bytes, got {}", e.expected, e.got))
@@ -191,5 +199,35 @@ mod tests {
         let mut remaining = &bytes[..];
         assert!(decoder.push_bytes(&mut remaining).unwrap().is_ready());
         assert_eq!(decoder.read_limit(), 0, "completed decoder should request no bytes");
+    }
+
+    #[cfg(feature = "serde")]
+    mod serde_tests {
+        use alloc::string::ToString;
+
+        use serde::de::value::{Error as ValueError, StrDeserializer};
+
+        use super::DleqProof;
+
+        #[test]
+        fn oversized_hex_is_rejected() {
+            let oversized = "00".repeat(1024 * 1024);
+            let deserializer = StrDeserializer::<ValueError>::new(&oversized);
+            let err = <DleqProof as serde::Deserialize>::deserialize(deserializer).unwrap_err();
+            // Must be rejected by the length guard before decoding; without the guard the
+            // input is decoded (1 MiB alloc) and rejected later by `try_from` instead.
+            assert!(
+                err.to_string().contains("128-character hex string"),
+                "oversized hex rejected by the wrong path: {err}"
+            );
+        }
+
+        #[test]
+        fn valid_hex_deserializes() {
+            let hex = "42".repeat(64);
+            let deserializer = StrDeserializer::<ValueError>::new(&hex);
+            let proof = <DleqProof as serde::Deserialize>::deserialize(deserializer).unwrap();
+            assert_eq!(proof.as_bytes(), &[0x42; 64]);
+        }
     }
 }
