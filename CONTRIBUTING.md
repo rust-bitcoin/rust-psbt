@@ -40,7 +40,7 @@ new mutants on every PR. Running `cargo rbmt tools` will install the correct
 version locally.
 
 ```bash
-# Changes on a branch
+# Changes on a branch, three dots isolates changes to just on branch
 git diff master... | cargo ,mutants --in-diff /dev/stdin -- -- -Z unstable-options --fail-fast
 # Single file
 cargo ,mutants --file "src/consts.rs" -- -- -Z unstable-options --fail-fast
