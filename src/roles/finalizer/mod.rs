@@ -82,9 +82,10 @@ mod tests {
 
     use bitcoin::bip32::{IntoDerivationPath, Xpriv};
     use bitcoin::hashes::Hash as _;
+    use bitcoin::script::Builder;
     use bitcoin::secp256k1::Secp256k1;
     use bitcoin::{
-        absolute, Amount, OutPoint, PublicKey, ScriptBuf, Sequence, TxOut, Txid, Witness,
+        absolute, opcodes, Amount, OutPoint, PublicKey, ScriptBuf, Sequence, TxOut, Txid, Witness,
     };
     use miniscript::miniscript::satisfy::SchnorrSigType;
     use miniscript::{Miniscript, Segwitv0};
@@ -121,7 +122,7 @@ mod tests {
             inputs: alloc::vec![input],
             outputs: alloc::vec![Output::new(TxOut {
                 value: Amount::from_sat(1_000),
-                script_pubkey: ScriptBuf::new(),
+                script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
             })],
         };
 
@@ -249,7 +250,8 @@ mod tests {
     fn sign(psbt: Psbt) -> Psbt {
         let secp = Secp256k1::new();
         let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
-        let signer = Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"));
+        let signer = Signer::new(psbt.try_resolve().expect("test env, psbt should be well formed"))
+            .expect("test env, psbt should be signable");
         let sigs = signer
             .signing_all_unchecked()
             .expect("test env, inputs should be well formed")

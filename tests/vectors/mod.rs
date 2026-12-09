@@ -187,9 +187,10 @@ impl TestCase {
                 // The BIP-174 signer validity checks run upfront — signing must fail even
                 // though we hold no keys.
 
-                let signer =
-                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
-                let any_err = signer.signing_all().is_err();
+                let any_err =
+                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"))
+                        .and_then(|signer| signer.signing_all().map(|_| ()))
+                        .is_err();
                 assert!(any_err, "expected sign() to fail");
             }
             Task::FailStrictSign { psbt } => {
@@ -199,9 +200,10 @@ impl TestCase {
                 // The BIP-174 strict signer validity checks verify non-P2TR inputs provide the
                 // full tx prevout — signing must fail.
 
-                let signer =
-                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
-                let any_err = signer.signing_all().is_err();
+                let any_err =
+                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"))
+                        .and_then(|signer| signer.signing_all().map(|_| ()))
+                        .is_err();
                 assert!(any_err, "expected signing_set() to fail");
             }
             // Deserialize: the PSBT must parse successfully.
@@ -331,7 +333,8 @@ impl TestCase {
                 }
 
                 let signer =
-                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
+                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"))
+                        .expect("outputs must have script pubkeys");
                 let sigs = signer
                     .signing_all()
                     .expect("inputs are well formed and verifiable")
@@ -369,7 +372,8 @@ impl TestCase {
                 }
 
                 let signer =
-                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"));
+                    Signer::new(psbt.try_resolve().expect("lock time must be determinable"))
+                        .expect("outputs must have script pubkeys");
                 let sigs = signer
                     .signing_all_unchecked()
                     .expect("inputs are well formed")

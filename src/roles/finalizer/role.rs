@@ -34,10 +34,20 @@ pub struct Finalizer(ResolvedPsbt);
 impl Finalizer {
     /// Creates a `Finalizer`.
     ///
-    /// A finalizer can only be created if the declared input and output counts match the
-    /// number of input and output maps, all inputs have a funding UTXO, and every signature's
-    /// sighash type matches the input's required type.
+    /// A finalizer can only be created if the declared input and output counts match the number of
+    /// input and output maps, all inputs have a funding UTXO, all outputs have a non 0-length
+    /// script pubkey, and every signature's sighash type matches the input's required type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FinalizeError::MissingOutputScript`] on the first output with a 0-byte script
+    /// pubkey.
     pub fn new(psbt: ResolvedPsbt) -> Result<Self, FinalizeError> {
+        if let Some(index) = psbt.outputs.iter().position(|output| output.script_pubkey.is_empty())
+        {
+            return Err(FinalizeError::MissingOutputScript { index });
+        }
+
         let declared_inputs = usize::from(psbt.global.input_count);
         let actual_inputs = psbt.inputs.len();
         if declared_inputs != actual_inputs {
@@ -530,6 +540,11 @@ pub enum FinalizeError {
         /// The actual number of output maps in the PSBT.
         actual: usize,
     },
+    /// The output at index has an empty script pubkey.
+    MissingOutputScript {
+        /// Index of the offending output.
+        index: usize,
+    },
 }
 
 impl fmt::Display for FinalizeError {
@@ -559,6 +574,8 @@ impl fmt::Display for FinalizeError {
                 f,
                 "output count mismatch: global declares {declared} outputs but {actual} output maps are present",
             ),
+            Self::MissingOutputScript { index } =>
+                write!(f, "output at index {} is missing the script pubkey", index),
         }
     }
 }
@@ -570,13 +587,14 @@ impl std::error::Error for FinalizeError {
             Self::FundingUtxo(ref e) => Some(e),
             Self::OutOfBounds(ref e) => Some(e),
             Self::SignatureSighashType(ref e) => Some(e),
-            Self::SighashSingleMissingOutput { .. } => None,
-            Self::AlreadyFinalized { .. } => None,
             Self::Input { input_index: _, ref error } => Some(error),
             Self::InterpreterConstructor { input_index: _, ref error } => Some(error),
             Self::InterpreterSatisfaction { input_index: _, ref error } => Some(error),
-            Self::InputCountMismatch { .. } => None,
-            Self::OutputCountMismatch { .. } => None,
+            Self::SighashSingleMissingOutput { .. }
+            | Self::AlreadyFinalized { .. }
+            | Self::InputCountMismatch { .. }
+            | Self::OutputCountMismatch { .. }
+            | Self::MissingOutputScript { .. } => None,
         }
     }
 }
@@ -681,6 +699,27 @@ mod tests {
     use crate::map::Count;
     use crate::psbt::{Psbt, ResolvedPsbt};
     use crate::{Global, Input, Output};
+
+    #[test]
+    fn finalizer_rejects_empty_output_script() {
+        let psbt = Psbt {
+            global: {
+                let mut g = Global::default();
+                g.input_count = Count::from(1);
+                g.output_count = Count::from(1);
+                g
+            },
+            inputs: vec![Input::new(&OutPoint::null())],
+            outputs: vec![Output::new(TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: ScriptBuf::new(),
+            })],
+        };
+        assert!(matches!(
+            Finalizer::new(psbt.try_resolve().unwrap()).unwrap_err(),
+            FinalizeError::MissingOutputScript { index: 0 }
+        ));
+    }
 
     #[cfg(feature = "base64")]
     #[test]

@@ -12,6 +12,8 @@
 
 use std::collections::BTreeMap;
 
+use bitcoin::opcodes;
+use bitcoin::script::Builder;
 use psbt_v2::bitcoin::absolute::LockTime;
 use psbt_v2::bitcoin::bip32::KeySource;
 use psbt_v2::bitcoin::hashes::{sha256d, Hash};
@@ -66,7 +68,7 @@ fn unsigned_psbt(inputs: Vec<Input>) -> Psbt {
     constructor
         .output(Output::new(TxOut {
             value: Amount::from_sat(900),
-            script_pubkey: ScriptBuf::new(),
+            script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
         }))
         .expect("test fixture output is valid")
         .psbt()
@@ -86,7 +88,7 @@ fn all_inputs_full_utxo_accepted() {
     let (_, public_key) = user(1);
     let input = wpkh_input(public_key, 0, Funding::Full);
     let psbt = unsigned_psbt(vec![input]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     assert!(signer.signing_set([0]).is_ok());
 }
 
@@ -109,7 +111,7 @@ fn p2tr_non_acp_protects_witness_only_inputs() {
 
     let wpkh = wpkh_input(public_key, 0, Funding::WitnessOnly);
     let psbt = unsigned_psbt(vec![wpkh, tr]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     // Signing just the P2TR input — it uses DEFAULT (non-ACP), so it protects.
     assert!(signer.signing_set([1]).is_ok());
 }
@@ -120,7 +122,7 @@ fn witness_only_rejected_without_p2tr_protection() {
     let (_, public_key) = user(1);
     let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
     witness_only(&mut psbt);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     assert_eq!(
         signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
@@ -137,7 +139,7 @@ fn mismatched_txid_rejected() {
     let mut bad_tx = psbt.inputs[0].non_witness_utxo.clone().unwrap();
     bad_tx.version = Version::ONE; // changes compute_txid()
     psbt.inputs[0].non_witness_utxo = Some(bad_tx);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     assert_eq!(
         signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MismatchingTxid)
@@ -154,7 +156,7 @@ fn mismatched_utxos_rejected() {
     let mut bad_witness = psbt.inputs[0].witness_utxo.clone().unwrap();
     bad_witness.value = Amount::from_sat(2_000);
     psbt.inputs[0].witness_utxo = Some(bad_witness);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     assert_eq!(
         signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MismatchingUtxos)
@@ -167,7 +169,7 @@ fn signing_set_unchecked_skips_fee_burn_check() {
     let (_, public_key) = user(1);
     let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
     witness_only(&mut psbt);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     assert!(signer.signing_set_unchecked([0]).is_ok());
 }
 
@@ -178,7 +180,7 @@ fn protected_inputs_can_be_signed() {
     let secp = Secp256k1::new();
     let (keys, public_key) = user(1);
     let psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set([0]).unwrap().sign(&keys, &secp).unwrap();
     assert!(!sigs[0].is_empty());
     let psbt = signer.apply(sigs).unwrap().psbt();
@@ -212,7 +214,7 @@ fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
     });
 
     let psbt = unsigned_psbt(vec![tr, empty]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
 
     // signing_set succeeds: P2TR in set, so protected == true, non-witness loop skipped.
     let secp = Secp256k1::new();

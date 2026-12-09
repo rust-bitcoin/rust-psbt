@@ -54,7 +54,10 @@ fn test_key(seed: u8) -> PublicKey {
 
 /// A two-input, one-output PSBT built via the Creator role.
 fn two_party_psbt(input_a: Input, input_b: Input) -> Psbt {
-    let destination = TxOut { value: Amount::from_sat(15_000), script_pubkey: ScriptBuf::new() };
+    let destination = TxOut {
+        value: Amount::from_sat(15_000),
+        script_pubkey: ScriptBuf::new_p2wpkh(&test_key(3).wpubkey_hash().unwrap()),
+    };
     Creator::new()
         .constructor_modifiable()
         .input(input_a)
@@ -600,7 +603,8 @@ fn signer_preserves_updates() {
             draft
         })
         .unwrap()
-        .signer();
+        .signer()
+        .unwrap();
 
     assert_eq!(signer.psbt().inputs[0].sequence, Some(Sequence::ENABLE_LOCKTIME_NO_RBF));
 }

@@ -240,7 +240,7 @@ impl Bob {
         let path = Self::PATH.parse::<DerivationPath>()?;
         let xpriv = self.0.master.derive_priv(&self.0.secp, &path)?;
 
-        let signer = Signer::new(psbt.try_resolve()?);
+        let signer = Signer::new(psbt.try_resolve()?)?;
         let sigs = signer
             .signing_set_unchecked([1])
             .expect("owned input with full tx prevout should be signable")
@@ -328,7 +328,7 @@ impl Entity {
         let path = derivation_path.parse::<DerivationPath>()?;
         let xpriv = self.master.derive_priv(&self.secp, &path)?;
 
-        let signer = Signer::new(psbt.try_resolve()?);
+        let signer = Signer::new(psbt.try_resolve()?)?;
         let sigs = signer
             .signing_set_unchecked(indexes)
             .expect("Malformed input, cannot be signed")

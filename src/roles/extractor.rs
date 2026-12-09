@@ -27,7 +27,8 @@ pub struct Extractor(ResolvedPsbt);
 impl Extractor {
     /// Creates an `Extractor`.
     ///
-    /// An extractor can only accept a PSBT that has been finalized.
+    /// An extractor can only accept a PSBT that has been finalized and where all the outputs'
+    /// script pubkeys are non empty.
     ///
     /// Finalization here means the presence of final scripts only: no script or signature
     /// verification is performed. A PSBT assembled from finalized inputs contributed by other
@@ -38,20 +39,25 @@ impl Extractor {
     ///
     /// BIP-375 has the extractor derive every silent payment output script and verify it against
     /// the ECDH shares and DLEQ proofs. That needs BIP-352 output derivation and BIP-374 proof
-    /// verification, which this crate does not implement, so with the `silent-payments` feature
-    /// it only rejects a silent payment output whose script has not been computed.
+    /// verification, which this crate does not implement. An output script that has not been
+    /// computed is rejected like any other empty output script.
     ///
     /// Callers must perform the full verification on the [`Psbt`](crate::psbt::Psbt) before calling this. The
     /// finalizer keeps the ECDH shares and DLEQ proofs but clears the fields that name input
     /// public keys, so those keys have to be recovered as a BIP-352 receiver does, from the
     /// spent outputs and the final scriptSig and witness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExtractError::MissingOutputScript`] on the first output with a 0-byte script
+    /// pubkey.
     pub fn new(psbt: ResolvedPsbt) -> Result<Self, ExtractError> {
         if psbt.inputs.iter().any(|input| !input.is_finalized()) {
             return Err(ExtractError::PsbtNotFinalized);
         }
-        #[cfg(feature = "silent-payments")]
-        if let Some(index) = uncomputed_silent_payment_output(&psbt) {
-            return Err(ExtractError::SilentPaymentOutputScriptNotComputed { index });
+        if let Some(index) = psbt.outputs.iter().position(|output| output.script_pubkey.is_empty())
+        {
+            return Err(ExtractError::MissingOutputScript { index });
         }
 
         Ok(Self(psbt))
@@ -90,7 +96,7 @@ impl Extractor {
     /// Builds the finalized transaction from the PSBT.
     ///
     /// This is infallible because [`Self::new`] guarantees the PSBT is finalized, the lock time
-    /// has been resolved, and any silent payment output scripts are computed.
+    /// has been resolved, and no output has an empty script pubkey.
     #[inline]
     fn internal_extract_tx(&self) -> Transaction {
         let lock_time = self.0.lock_time();
@@ -104,30 +110,14 @@ impl Extractor {
     }
 }
 
-// BIP-375: "For silent payment capable PSBTs, the transaction extractor should compute all
-// output scripts for silent payment codes and verify they are correct using the ECDH shares
-// and DLEQ proofs, otherwise fail."
-//
-// This is the part of that requirement which needs no cryptography: an output carrying
-// PSBT_OUT_SP_V0_INFO must have its PSBT_OUT_SCRIPT computed, otherwise extraction would
-// produce a transaction with an empty output script. See `Extractor::new` for what callers
-// must verify themselves.
-#[cfg(feature = "silent-payments")]
-fn uncomputed_silent_payment_output(psbt: &crate::psbt::Psbt) -> Option<usize> {
-    psbt.outputs
-        .iter()
-        .position(|output| output.sp_v0_info.is_some() && output.script_pubkey.is_empty())
-}
-
 /// Error constructing an [`Extractor`] or extracting a transaction from a PSBT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExtractError {
     /// Attempted to construct an extractor from an unfinalized PSBT.
     PsbtNotFinalized,
-    /// A silent payment output still has no computed output script.
-    #[cfg(feature = "silent-payments")]
-    SilentPaymentOutputScriptNotComputed {
+    /// The output at index has an empty script pubkey.
+    MissingOutputScript {
         /// Index of the offending output.
         index: usize,
     },
@@ -146,9 +136,8 @@ impl fmt::Display for ExtractError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PsbtNotFinalized => write!(f, "attempted to extract tx from an unfinalized PSBT"),
-            #[cfg(feature = "silent-payments")]
-            Self::SilentPaymentOutputScriptNotComputed { index } =>
-                write!(f, "silent payment output {} has no computed output script", index),
+            Self::MissingOutputScript { index } =>
+                write!(f, "output at index {} is missing the script pubkey", index),
             Self::Fee(ref e) => write_err!(f, "fee calculation"; e),
             Self::FeeTooHigh { fee, max } => write!(f, "fee {} is greater than max {}", fee, max),
         }
@@ -160,10 +149,8 @@ impl std::error::Error for ExtractError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Fee(ref e) => Some(e),
-            Self::PsbtNotFinalized => None,
-            #[cfg(feature = "silent-payments")]
-            Self::SilentPaymentOutputScriptNotComputed { .. } => None,
-            Self::FeeTooHigh { .. } => None,
+            Self::PsbtNotFinalized | Self::MissingOutputScript { .. } | Self::FeeTooHigh { .. } =>
+                None,
         }
     }
 }
@@ -211,15 +198,13 @@ mod tests {
     }
 
     #[test]
-    fn extractor_rejects_uncomputed_silent_payment_output_script() {
+    fn extractor_rejects_empty_output_scripts() {
         let psbt = psbt_with(sp_output(ScriptBuf::new()));
 
-        match Extractor::new(psbt.try_resolve().unwrap()) {
-            Err(ExtractError::SilentPaymentOutputScriptNotComputed { index }) =>
-                assert_eq!(index, 0),
-            other =>
-                panic!("expected SilentPaymentOutputScriptNotComputed, got {:?}", other.map(|_| ())),
-        }
+        assert!(matches!(
+            Extractor::new(psbt.try_resolve().unwrap()),
+            Err(ExtractError::MissingOutputScript { .. })
+        ))
     }
 
     #[test]
@@ -243,7 +228,8 @@ mod fee_rate_tests {
     use alloc::vec;
 
     use bitcoin::hashes::Hash;
-    use bitcoin::{Amount, FeeRate, OutPoint, ScriptBuf, TxOut, Txid, Witness};
+    use bitcoin::script::Builder;
+    use bitcoin::{opcodes, Amount, FeeRate, OutPoint, ScriptBuf, TxOut, Txid, Witness};
 
     use super::{ExtractError, Extractor};
     use crate::psbt::Psbt;
@@ -260,7 +246,10 @@ mod fee_rate_tests {
     }
 
     fn plain_output() -> Output {
-        Output::new(TxOut { value: Amount::from_sat(40_000), script_pubkey: ScriptBuf::new() })
+        Output::new(TxOut {
+            value: Amount::from_sat(40_000),
+            script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
+        })
     }
 
     fn psbt_with(output: Output) -> Psbt {

@@ -15,7 +15,7 @@ use crate::encoding::codecs::leaf_script::TapLeafScript;
 use crate::output::Output;
 use crate::psbt::{CombineError, Psbt, ResolvedPsbt};
 use crate::roles::signer::Signer;
-use crate::{PreimageMap, ProprietaryKey, PsbtSighashType};
+use crate::{PreimageMap, ProprietaryKey, PsbtSighashType, SignError};
 
 /// Implements the BIP-370 Updater role.
 ///
@@ -316,5 +316,9 @@ impl Updater {
     pub fn psbt(self) -> Psbt { self.0.into_psbt() }
 
     /// Transitions directly to the [`Signer`] role after completing all updates.
-    pub fn signer(self) -> Signer { Signer::new(self.0) }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignError::MissingOutputScript`] on the first output with a 0-byte script pubkey.
+    pub fn signer(self) -> Result<Signer, SignError> { Signer::new(self.0) }
 }

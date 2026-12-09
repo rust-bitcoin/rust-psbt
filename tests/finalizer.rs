@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use bitcoin::TapSighashType;
+use bitcoin::{opcodes, TapSighashType};
 use psbt_v2::bitcoin::absolute::LockTime;
 use psbt_v2::bitcoin::bip32::KeySource;
 use psbt_v2::bitcoin::key::{Keypair, TapTweak};
@@ -83,7 +83,7 @@ fn unsigned_psbt(inputs: Vec<Input>) -> Psbt {
     constructor
         .output(Output::new(TxOut {
             value: Amount::from_sat(900),
-            script_pubkey: ScriptBuf::new(),
+            script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
         }))
         .expect("test fixture output is valid")
         .psbt()
@@ -97,7 +97,7 @@ fn finalize_taproot_key_spend() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
     assert!(psbt.inputs[0].tap_key_sig.is_some());
@@ -186,7 +186,7 @@ fn finalize_taproot_script_path() {
     let psbt = unsigned_psbt(vec![input]);
 
     // User A signs, then user B signs the same leaf on top of it.
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&a_keys, &secp).unwrap();
     let signer = signer.apply(sigs).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&b_keys, &secp).unwrap();
@@ -211,7 +211,7 @@ fn finalize_inputs_does_not_validate_all_inputs() {
     let (a_keys, a_public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(a_public_key), wpkh_input(a_public_key, 1)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&a_keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
 
@@ -236,7 +236,7 @@ fn finalizable_input_is_exported() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
 
@@ -253,7 +253,7 @@ fn finalizable_input_rejects_finalized_input() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let psbt = signer.apply(sigs).unwrap().psbt();
     let psbt = Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap().psbt();
@@ -273,7 +273,7 @@ fn finalize_inputs_rejects_witness_invalid_for_the_transaction() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let mut psbt = signer.apply(sigs).unwrap().psbt();
 
@@ -298,7 +298,7 @@ fn finalize_validates_already_finalized_inputs() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let signed = signer.apply(sigs).unwrap().psbt();
 
@@ -323,7 +323,7 @@ fn finalize_clears_dangling_fields_on_already_finalized_input() {
     let (keys, public_key) = user(1);
 
     let psbt = unsigned_psbt(vec![tr_input(public_key)]);
-    let signer = Signer::new(psbt.try_resolve().unwrap());
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
     let signed = signer.apply(sigs).unwrap().psbt();
 
