@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Integration tests for fee-burn safety checks in [`Signer::signing_set`].
+//! Integration tests for fee-burn safety checks in [`Signer::signing_set`] and the
+//! extractor fee limit.
 //!
 //! The fee-burn check ensures that either:
 //! 1. A P2TR input with non-ANYONECANPAY sighash protects the transaction (BIP-341 commits to
@@ -20,9 +21,13 @@ use psbt_v2::bitcoin::hashes::{sha256d, Hash};
 use psbt_v2::bitcoin::secp256k1::Secp256k1;
 use psbt_v2::bitcoin::transaction::Version;
 use psbt_v2::bitcoin::{
-    Amount, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut, Txid,
+    Amount, FeeRate, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut,
+    Txid,
 };
-use psbt_v2::{Creator, FundingUtxoError, Input, Output, Psbt, SignError, Signer};
+use psbt_v2::{
+    Creator, ExtractError, Extractor, FeeError, FundingUtxoError, Input, Output, Psbt, SignError,
+    Signer,
+};
 
 fn user(seed: u8) -> (BTreeMap<PublicKey, PrivateKey>, PublicKey) {
     let secp = Secp256k1::new();
@@ -223,5 +228,64 @@ fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
     assert_eq!(
         set.sign(&keys, &secp).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingUtxo)
+    );
+}
+
+/// A forged low-value non-witness UTXO whose txid does not match the prevout does not
+/// bypass the extractor fee cap: `extract_tx_with_fee_limit` fails closed, while
+/// `extract_tx` never consults the forged record.
+#[test]
+fn extract_fee_limit_rejects_forged_non_witness_utxo() {
+    let (_, public_key) = user(1);
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
+    let real_txid = psbt.inputs[0].previous_txid;
+
+    // Forge a low-value non-witness UTXO for a different transaction.
+    let forged = funding_tx(
+        0,
+        TxOut {
+            value: Amount::from_sat(1),
+            script_pubkey: ScriptBuf::new_p2wpkh(&public_key.wpubkey_hash().unwrap()),
+        },
+    );
+    psbt.inputs[0].non_witness_utxo = Some(forged);
+    // Dummy final record; the extractor does not verify signatures.
+    psbt.inputs[0].final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+
+    let extractor = Extractor::new(psbt.try_resolve().unwrap()).unwrap();
+    assert_eq!(
+        extractor.extract_tx_with_fee_limit(FeeRate::BROADCAST_MIN).unwrap_err(),
+        ExtractError::Fee(FeeError::FundingUtxo(FundingUtxoError::MismatchingTxid))
+    );
+    // The extracted transaction spends the real prevout, not the forged record.
+    assert_eq!(extractor.extract_tx().input[0].previous_output.txid, real_txid);
+}
+
+/// A forged non-witness UTXO survives a serde round-trip (serde performs no txid
+/// validation), but the extractor fee limit still rejects the deserialized PSBT.
+#[cfg(feature = "serde")]
+#[test]
+fn serde_deserialized_forged_utxo_fails_fee_limit() {
+    let (_, public_key) = user(1);
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
+    let forged = funding_tx(
+        0,
+        TxOut {
+            value: Amount::from_sat(1),
+            script_pubkey: ScriptBuf::new_p2wpkh(&public_key.wpubkey_hash().unwrap()),
+        },
+    );
+    psbt.inputs[0].non_witness_utxo = Some(forged);
+    psbt.inputs[0].final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+
+    // Deserialization performs no txid check, the forged record round-trips untouched.
+    let json = serde_json::to_string(&psbt).unwrap();
+    let deserialized: Psbt = serde_json::from_str(&json).unwrap();
+    assert_eq!(deserialized.inputs[0].non_witness_utxo, psbt.inputs[0].non_witness_utxo);
+
+    let extractor = Extractor::new(deserialized.try_resolve().unwrap()).unwrap();
+    assert_eq!(
+        extractor.extract_tx_with_fee_limit(FeeRate::BROADCAST_MIN).unwrap_err(),
+        ExtractError::Fee(FeeError::FundingUtxo(FundingUtxoError::MismatchingTxid))
     );
 }
