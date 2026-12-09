@@ -36,31 +36,27 @@ jobs:
           set +e
           cargo rbmt api --baseline "${{ forgejo.event.pull_request.base.sha }}"
           echo "exit_code=$?" >> "$FORGEJO_OUTPUT"
-      - name: Toggle Label
-        env:
-          TOKEN: ${{ forgejo.token }}
-          PR: ${{ forgejo.event.pull_request.number }}
-          EXIT_CODE: ${{ steps.api-diff.outputs.exit_code }}
+      - name: Add Label
+        if: steps.api-diff.outputs.exit_code == '2'
         run: |
-          case "$EXIT_CODE" in
-            2)
-              echo "API diff detected, adding 'api-diff' label"
-              curl -sS -X POST \
-                -H "Authorization: token $TOKEN" \
-                -H "Content-Type: application/json" \
-                -d '{"labels":["api-diff"]}' \
-                "${FORGEJO_SERVER_URL}/api/v1/repos/${FORGEJO_REPOSITORY}/issues/${PR}/labels"
-              ;;
-            0)
-              echo "No API diff, removing 'api-diff' label"
-              curl -sS -X DELETE \
-                -H "Authorization: token $TOKEN" \
-                "${FORGEJO_SERVER_URL}/api/v1/repos/${FORGEJO_REPOSITORY}/issues/${PR}/labels/api-diff"
-              ;;
-            *)
-              echo "API check exited with code $EXIT_CODE (error or leak), skipping label toggle"
-              ;;
-          esac
+          echo "API diff detected, adding 'api-diff' label"
+          echo '{"labels":["api-diff"]}' | \
+          curl -sSf \
+            -X POST \
+            -H "Authorization: token ${FORGEJO_TOKEN}" \
+            -H "User-Agent: curl/8.5.0" \
+            -H "Content-Type: application/json" \
+            --data-binary @- \
+            "${FORGEJO_SERVER_URL}/api/v1/repos/${FORGEJO_REPOSITORY}/issues/${{ forgejo.event.pull_request.number }}/labels"
+      - name: Remove Label
+        if: steps.api-diff.outputs.exit_code == '0'
+        run: |
+          echo "No API diff, removing 'api-diff' label"
+          curl -sSf \
+            -X DELETE \
+            -H "Authorization: token ${FORGEJO_TOKEN}" \
+            -H "User-Agent: curl/8.5.0" \
+            "${FORGEJO_SERVER_URL}/api/v1/repos/${FORGEJO_REPOSITORY}/issues/${{ forgejo.event.pull_request.number }}/labels/api-diff"
       - name: Surface Errors
         if: ${{ steps.api-diff.outputs.exit_code == '1' }}
         run: exit 1
