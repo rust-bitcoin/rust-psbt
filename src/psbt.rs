@@ -536,7 +536,7 @@ impl Psbt {
 /// The various output types supported by the Bitcoin network.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
-pub enum OutputType {
+pub(crate) enum OutputType {
     /// An output of type: pay-to-pubkey or pay-to-pubkey-hash.
     Bare,
     /// A pay-to-witness-pubkey-hash output (P2WPKH).

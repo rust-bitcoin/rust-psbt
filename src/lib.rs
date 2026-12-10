@@ -122,8 +122,7 @@ pub use crate::{
         Vout,
     },
     psbt::{
-        combine, CombineError, OutputType, Psbt, PsbtV2Decoder, PsbtV2Encoder, ResolvedPsbt,
-        SigningAlgorithm,
+        combine, CombineError, Psbt, PsbtV2Decoder, PsbtV2Encoder, ResolvedPsbt, SigningAlgorithm,
     },
     roles::{
         Closed, ConstructError, Constructor, Creator, ExtractError, Extractor, GetKey, GetKeyError,
