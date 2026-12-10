@@ -406,7 +406,7 @@ impl Decoder for GlobalMapDecoder {
                     self.stage = Stage::DecodingSeparator;
                 }
                 Stage::DecodingXpub { key, decoder } => {
-                    let key_source = decoder
+                    let (fingerprint, derivation_path) = decoder
                         .end()
                         .map_err(|e| GlobalDecodeError::Xpub(XpubDecodeError::KeySource(e)))?;
                     let xpub = Xpub::decode(&key.key)
@@ -414,7 +414,10 @@ impl Decoder for GlobalMapDecoder {
                     if self.xpubs.contains_key(&xpub) {
                         return Err(GlobalDecodeError::DuplicateKey(key));
                     }
-                    self.xpubs.insert(xpub, key_source);
+                    if usize::from(xpub.depth) != derivation_path.len() {
+                        return Err(GlobalDecodeError::Xpub(XpubDecodeError::DepthMismatch));
+                    }
+                    self.xpubs.insert(xpub, (fingerprint, derivation_path));
                     self.stage = Stage::DecodingSeparator;
                 }
                 Stage::DecodingProprietary { key, decoder } => {
@@ -607,6 +610,19 @@ mod tests {
             ))
             .unwrap_err();
         assert!(matches!(err, GlobalDecodeError::Xpub(_)));
+    }
+
+    #[test]
+    fn rejects_xpub_depth_mismatch() {
+        // A depth-0 master xpub must not carry a non-empty origin path.
+        let xpub: Xpub = TEST_XPUB.parse().unwrap();
+        let mut dec = GlobalMapDecoder::default();
+        let mut value = xpub.fingerprint().as_bytes().to_vec();
+        value.extend_from_slice(&[0; 4]);
+        let err = dec
+            .push_bytes(&mut &*encode_kv(consts::PSBT_GLOBAL_XPUB, &xpub.encode(), &value))
+            .unwrap_err();
+        assert!(matches!(err, GlobalDecodeError::Xpub(XpubDecodeError::DepthMismatch)));
     }
 
     #[test]
