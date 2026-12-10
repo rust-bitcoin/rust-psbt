@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Breaking: Remove unused types `SigningKeys` and `SigningErrors`.
 - Breaking: Un-expose `OutputType` from the package's API.
 - Security: `Signer` now verifies that a private key returned by `GetKey`
   actually derives to the public key of the

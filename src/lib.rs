@@ -127,8 +127,8 @@ pub use crate::{
     roles::{
         Closed, ConstructError, Constructor, Creator, ExtractError, Extractor, GetKey, GetKeyError,
         Grind, InputPatch, InputSigs, InputsOnlyModifiable, KeyRequest, Mod, Modifiable,
-        OutputPatch, OutputsOnlyModifiable, Signer, SigningErrors, SigningKeys, SigningSet,
-        TapKeyMaterial, TypedSigs, Updater, UpdaterPatch,
+        OutputPatch, OutputsOnlyModifiable, Signer, SigningSet, TapKeyMaterial, TypedSigs, Updater,
+        UpdaterPatch,
     },
     sighash_type::{ParseSighashTypeError, PsbtSighashType},
     tx_modifiable_flags::{ParseTxModifiableFlagsError, TxModifiableFlags},

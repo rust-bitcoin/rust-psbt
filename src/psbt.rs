@@ -563,10 +563,10 @@ impl OutputType {
     /// amount from the signed digest.
     ///
     /// [`legacy_signature_hash`]: bitcoin::sighash::SighashCache::legacy_signature_hash
-    pub fn uses_legacy_signature(&self) -> bool { matches!(self, Self::Bare | Self::Sh) }
+    pub(crate) fn uses_legacy_signature(&self) -> bool { matches!(self, Self::Bare | Self::Sh) }
 
     /// The signing algorithm used to sign this output type.
-    pub fn signing_algorithm(&self) -> SigningAlgorithm {
+    pub(crate) fn signing_algorithm(&self) -> SigningAlgorithm {
         match self {
             Self::Bare | Self::Wpkh | Self::Wsh | Self::ShWpkh | Self::ShWsh | Self::Sh =>
                 SigningAlgorithm::Ecdsa,
