@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Fail `combine` when output's `sp_v0_info` fields differ.
 - Reject PSBT_GLOBAL_XPUB whose depth differs from the child's depth specified
   in the key source derivation's path. Targets PSBTv2 as well as PSBTv0.
 - Breaking: Un-expose `OutputType` from the package's API.

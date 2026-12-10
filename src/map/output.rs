@@ -223,6 +223,13 @@ impl Output {
             });
         }
 
+        #[cfg(feature = "silent-payments")]
+        if let (Some(this), Some(that)) = (&self.sp_v0_info, &other.sp_v0_info) {
+            if this != that {
+                return Err(CombineError::SpV0InfoMismatch);
+            }
+        }
+
         other.validate().map_err(CombineError::OutputValidation)?;
 
         v2_combine_option!(redeem_script, self, other);
@@ -947,6 +954,9 @@ pub enum CombineError {
     },
     /// An output failed validation.
     OutputValidation(ValidationError),
+    /// The silent payment recipient info values are not the same.
+    #[cfg(feature = "silent-payments")]
+    SpV0InfoMismatch,
 }
 
 impl fmt::Display for CombineError {
@@ -959,6 +969,10 @@ impl fmt::Display for CombineError {
             Self::ScriptPubkeyMismatch { ref this, ref that } => {
                 write!(f, "combine two PSBTs with different script_pubkeys: {:x} {:x}", this, that)
             }
+            #[cfg(feature = "silent-payments")]
+            Self::SpV0InfoMismatch => {
+                write!(f, "combine two PSBTs with different silent payment recipient info")
+            }
         }
     }
 }
@@ -969,6 +983,8 @@ impl std::error::Error for CombineError {
         match self {
             Self::OutputValidation(ref e) => Some(e),
             Self::AmountMismatch { .. } | Self::ScriptPubkeyMismatch { .. } => None,
+            #[cfg(feature = "silent-payments")]
+            Self::SpV0InfoMismatch { .. } => None,
         }
     }
 }
@@ -1086,7 +1102,7 @@ mod tests {
         assert!(has_script_pair(&ordinary));
 
         let mut derived_sp = ordinary;
-        derived_sp.sp_v0_info = Some(sp_v0_info());
+        derived_sp.sp_v0_info = Some(sp_v0_info(1));
         assert!(has_script_pair(&derived_sp));
 
         let mut underived_sp = derived_sp;
@@ -1142,10 +1158,13 @@ mod tests {
         assert_eq!(decoded, output);
     }
 
+    /// A silent payment info whose keys are 0x02 followed by `x` repeated, valid for 1 and 2.
     #[cfg(feature = "silent-payments")]
-    fn sp_v0_info() -> SpV0Info {
-        let key = bitcoin::CompressedPublicKey::from_slice(&[2; 33])
-            .expect("valid compressed public key");
+    fn sp_v0_info(x: u8) -> SpV0Info {
+        let mut bytes = [x; 33];
+        bytes[0] = 0x02;
+        let key =
+            bitcoin::CompressedPublicKey::from_slice(&bytes).expect("valid compressed public key");
         SpV0Info::new(key, key)
     }
 
@@ -1153,13 +1172,48 @@ mod tests {
     #[test]
     fn roundtrip_silent_payment_encoding() {
         let mut output = Output::new(tx_out());
-        output.sp_v0_info = Some(sp_v0_info());
+        output.sp_v0_info = Some(sp_v0_info(1));
         output.sp_v0_label = Some(0x1234_5678);
 
         let encoded = crate::encoding::encode_to_vec(&output);
         let decoded = crate::encoding::decode_from_slice::<Output>(&encoded)
             .expect("roundtrip decode failed");
         assert_eq!(decoded, output);
+    }
+
+    #[cfg(feature = "silent-payments")]
+    #[test]
+    fn combine_rejects_different_silent_payment_recipients() {
+        // BIP-375: an unresolved silent-payment output has an empty script, so the
+        // recipient keys are what identifies it; different keys must not combine.
+        let unresolved =
+            TxOut { value: Amount::from_sat(100_000), script_pubkey: ScriptBuf::new() };
+
+        let mut first = Output::new(unresolved.clone());
+        first.sp_v0_info = Some(sp_v0_info(1));
+        let mut second = Output::new(unresolved);
+        second.sp_v0_info = Some(sp_v0_info(2));
+
+        assert_eq!(first.clone().combine(second.clone()), Err(CombineError::SpV0InfoMismatch));
+        assert_eq!(
+            second.combine(first),
+            Err(CombineError::SpV0InfoMismatch),
+            "rejection must not depend on argument order"
+        );
+    }
+
+    #[cfg(feature = "silent-payments")]
+    #[test]
+    fn combine_accepts_same_silent_payment_recipient() {
+        let unresolved =
+            TxOut { value: Amount::from_sat(100_000), script_pubkey: ScriptBuf::new() };
+
+        let mut first = Output::new(unresolved.clone());
+        first.sp_v0_info = Some(sp_v0_info(1));
+        let mut second = Output::new(unresolved);
+        second.sp_v0_info = Some(sp_v0_info(1));
+
+        assert!(first.combine(second).is_ok(), "same recipient must combine");
     }
 
     #[test]
