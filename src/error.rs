@@ -404,6 +404,22 @@ pub enum FundingUtxoError {
     MismatchingUtxos,
     /// The non witness utxo provided does not match the prevout txid.
     MismatchingTxid,
+    /// The final signature does not commit to the claimed witness UTXO amount.
+    ///
+    /// The amount in [`witness_utxo`](crate::Input::witness_utxo) was checked
+    /// against the input's final signature and did not match. This indicates a
+    /// forged or tampered witness UTXO.
+    AmountMismatch,
+    /// The input has no signature that commits to the spending amount.
+    ///
+    /// The funding amount cannot be authenticated because the input lacks a
+    /// verifiable signature. This covers legacy (non-segwit) inputs, whose
+    /// sighash does not include the amount, as well as scripts with no
+    /// signature checks at all (e.g. `OP_TRUE`).
+    ///
+    /// Provide a [`non_witness_utxo`](crate::Input::non_witness_utxo) or use
+    /// an unchecked extraction method.
+    NoVerifiableSignature,
 }
 
 impl fmt::Display for FundingUtxoError {
@@ -422,6 +438,15 @@ impl fmt::Display for FundingUtxoError {
             Self::MismatchingTxid => {
                 write!(f, "the txid from the non witness utxo doesn't match the prevout txid")
             }
+            Self::AmountMismatch => {
+                write!(f, "the final signature does not commit to the claimed witness UTXO amount")
+            }
+            Self::NoVerifiableSignature => {
+                write!(
+                    f,
+                    "the input has no verifiable signature that commits to the spending amount"
+                )
+            }
         }
     }
 }
@@ -434,7 +459,9 @@ impl std::error::Error for FundingUtxoError {
             | Self::MissingUtxo
             | Self::MissingNonWitnessUtxo
             | Self::MismatchingUtxos
-            | Self::MismatchingTxid => None,
+            | Self::MismatchingTxid
+            | Self::AmountMismatch
+            | Self::NoVerifiableSignature => None,
         }
     }
 }

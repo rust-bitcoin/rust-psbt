@@ -25,6 +25,17 @@
   PSBT which already has signatures.
 - Fix `witness_size` to account for per-item compact size prefixes, preventing
   incorrect taproot witness ranking in pathological cases.
+- Breaking: `Extractor` now authenticates witness-only UTXO amounts against the
+  final signature when using `extract_tx_with_fee_limit` (gated on the
+  `miniscript` feature). An attacker who strips `non_witness_utxo` and lowers
+  `witness_utxo.value` can no longer bypass the fee cap; the signature commits
+  to the real amount, so the forgery fails with
+  `FundingUtxoError::AmountMismatch`. Inputs whose scripts contain no signature
+  checks (e.g. `OP_TRUE`) are rejected with
+  `FundingUtxoError::NoVerifiableSignature`. For callers who trust their
+  witness amounts, `extract_tx_with_fee_limit_unchecked` is always available.
+  Rename `ResolvedPsbt::fee` to `fee_unchecked` to make explicit that it
+  trusts the witness UTXO amounts without cryptographic verification.
 
 ## [0.4.0] - 2026-12-04
 

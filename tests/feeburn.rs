@@ -1,29 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Integration tests for fee-burn safety checks in [`Signer::signing_set`] and the
-//! extractor fee limit.
+//! Integration tests for fee-burn safety checks in
+//! [`Signer::signing_set`] and the extractor fee limit.
 //!
 //! The fee-burn check ensures that either:
-//! 1. A P2TR input with non-ANYONECANPAY sighash protects the transaction (BIP-341 commits to
-//!    all input amounts), or
-//! 2. Every input carries a structurally valid [`non_witness_utxo`] so each value can be
-//!    cryptographically verified independently.
+//! 1. A P2TR input with non-ANYONECANPAY sighash protects the transaction
+//!    (BIP-341 commits to all input amounts), or
+//! 2. Every input carries a structurally valid [`non_witness_utxo`] so each
+//!    value can be cryptographically verified independently.
 
 #![cfg(feature = "std")]
 
 use std::collections::BTreeMap;
 
 use bitcoin::opcodes;
+#[cfg(feature = "miniscript")]
+use bitcoin::opcodes::all::*;
 use bitcoin::script::Builder;
 use psbt_v2::bitcoin::absolute::LockTime;
 use psbt_v2::bitcoin::bip32::KeySource;
 use psbt_v2::bitcoin::hashes::{sha256d, Hash};
 use psbt_v2::bitcoin::secp256k1::Secp256k1;
+#[cfg(feature = "miniscript")]
+use psbt_v2::bitcoin::taproot::{LeafVersion, TaprootBuilder};
 use psbt_v2::bitcoin::transaction::Version;
+#[cfg(feature = "miniscript")]
+use psbt_v2::bitcoin::XOnlyPublicKey;
 use psbt_v2::bitcoin::{
     Amount, FeeRate, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut,
     Txid,
 };
+#[cfg(feature = "miniscript")]
+use psbt_v2::Finalizer;
 use psbt_v2::{
     Creator, ExtractError, Extractor, FeeError, FundingUtxoError, Input, Output, Psbt, SignError,
     Signer,
@@ -117,7 +125,7 @@ fn p2tr_non_acp_protects_witness_only_inputs() {
     let wpkh = wpkh_input(public_key, 0, Funding::WitnessOnly);
     let psbt = unsigned_psbt(vec![wpkh, tr]);
     let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
-    // Signing just the P2TR input — it uses DEFAULT (non-ACP), so it protects.
+    // Signing just the P2TR input -- it uses DEFAULT (non-ACP), so it protects.
     assert!(signer.signing_set([1]).is_ok());
 }
 
@@ -231,9 +239,10 @@ fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
     );
 }
 
-/// A forged low-value non-witness UTXO whose txid does not match the prevout does not
-/// bypass the extractor fee cap: `extract_tx_with_fee_limit` fails closed, while
-/// `extract_tx` never consults the forged record.
+/// A forged low-value non-witness UTXO whose txid does not match the
+/// prevout does not bypass the extractor fee cap:
+/// `extract_tx_with_fee_limit_unchecked` fails closed, while `extract_tx`
+/// never consults the forged record.
 #[test]
 fn extract_fee_limit_rejects_forged_non_witness_utxo() {
     let (_, public_key) = user(1);
@@ -254,15 +263,16 @@ fn extract_fee_limit_rejects_forged_non_witness_utxo() {
 
     let extractor = Extractor::new(psbt.try_resolve().unwrap()).unwrap();
     assert_eq!(
-        extractor.extract_tx_with_fee_limit(FeeRate::BROADCAST_MIN).unwrap_err(),
+        extractor.extract_tx_with_fee_limit_unchecked(FeeRate::BROADCAST_MIN).unwrap_err(),
         ExtractError::Fee(FeeError::FundingUtxo(FundingUtxoError::MismatchingTxid))
     );
     // The extracted transaction spends the real prevout, not the forged record.
     assert_eq!(extractor.extract_tx().input[0].previous_output.txid, real_txid);
 }
 
-/// A forged non-witness UTXO survives a serde round-trip (serde performs no txid
-/// validation), but the extractor fee limit still rejects the deserialized PSBT.
+/// A forged non-witness UTXO survives a serde round-trip (serde performs no
+/// txid validation), but the extractor fee limit still rejects the
+/// deserialized PSBT.
 #[cfg(feature = "serde")]
 #[test]
 fn serde_deserialized_forged_utxo_fails_fee_limit() {
@@ -285,7 +295,237 @@ fn serde_deserialized_forged_utxo_fails_fee_limit() {
 
     let extractor = Extractor::new(deserialized.try_resolve().unwrap()).unwrap();
     assert_eq!(
-        extractor.extract_tx_with_fee_limit(FeeRate::BROADCAST_MIN).unwrap_err(),
+        extractor.extract_tx_with_fee_limit_unchecked(FeeRate::BROADCAST_MIN).unwrap_err(),
         ExtractError::Fee(FeeError::FundingUtxo(FundingUtxoError::MismatchingTxid))
     );
+}
+
+/// A finalized, fully-signed P2WPKH PSBT whose witness UTXO amount has been
+/// lowered bypasses the extractor fee cap because [`Input::funding_utxo`]
+/// trusts a lone [`witness_utxo`] without authenticating the amount against
+/// the final signature.
+///
+/// The extracted transaction is identical to the honest one; BIP-143
+/// signatures commit to the *real* amount, so the transaction remains valid on
+/// chain with the original high fee.
+#[cfg(feature = "miniscript")]
+#[test]
+fn extract_fee_limit_spoofed_by_forged_witness_utxo() {
+    use psbt_v2::{Finalizer, Signer};
+
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    // Build a P2WPKH funding output worth 10_000_000 sats.
+    let real_amount = Amount::from_sat(10_000_000);
+    let tx_out = TxOut {
+        value: real_amount,
+        script_pubkey: ScriptBuf::new_p2wpkh(&public_key.wpubkey_hash().unwrap()),
+    };
+    let funding = funding_tx(0, tx_out.clone());
+    let prevout = OutPoint { txid: funding.compute_txid(), vout: 0 };
+
+    let mut input = Input::new(&prevout);
+    input.witness_utxo = Some(tx_out.clone());
+    input.non_witness_utxo = Some(funding);
+    input.bip32_derivations.insert(public_key, KeySource::default());
+
+    // Output: 1_000 sats. Real fee = 10_000_000 - 1_000 = 9_999_000 sats.
+    let output = Output::new(TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
+    });
+
+    let psbt = Creator::new()
+        .constructor_modifiable()
+        .input(input)
+        .expect("lock time must be determinable")
+        .output(output)
+        .expect("fixture output must be valid")
+        .psbt();
+
+    // Sign and finalize.
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let signed = signer.apply(sigs).unwrap();
+    // Use `finalizer` directly: the Signer -> Finalizer transition uses `miniscript`.
+    let finalized = Finalizer::new(signed.psbt().try_resolve().unwrap())
+        .unwrap()
+        .finalize(&Secp256k1::verification_only())
+        .unwrap();
+
+    // Honest extraction with a moderate fee cap must reject the 9_999_000 sat
+    // fee (fee rate ~28M sat/kwu).
+    let max_fee = FeeRate::from_sat_per_kwu(500);
+    let honest = finalized.psbt();
+    let extractor = Extractor::new(honest.clone().try_resolve().unwrap()).unwrap();
+    assert!(matches!(
+        extractor.extract_tx_with_fee_limit(max_fee, &secp).unwrap_err(),
+        ExtractError::FeeTooHigh { .. }
+    ));
+
+    // The extracted transaction matches the honest PSBT's structure.
+    let honest_tx = extractor.extract_tx();
+    assert_eq!(honest_tx.input.len(), 1);
+    assert_eq!(honest_tx.output.len(), 1);
+    assert_eq!(honest_tx.output[0].value, Amount::from_sat(1_000));
+
+    // Witness-only success path: strip `non_witness_utxo` but keep the honest
+    // amount. The signature commits to 10_000_000 sats, so the interpreter
+    // must accept the input, and the real fee must trigger the cap.
+    let mut witness_only = honest.clone();
+    witness_only.inputs[0].non_witness_utxo = None;
+    let extractor = Extractor::new(witness_only.try_resolve().unwrap()).unwrap();
+    assert!(matches!(
+        extractor.extract_tx_with_fee_limit(max_fee, &secp).unwrap_err(),
+        ExtractError::FeeTooHigh { .. }
+    ));
+
+    // Attacker tampers: strip `non_witness_utxo`, lower `witness_utxo.value`.
+    let mut tampered = honest;
+    tampered.inputs[0].non_witness_utxo = None;
+    let forged_amount = Amount::from_sat(1_100);
+    tampered.inputs[0].witness_utxo =
+        Some(TxOut { value: forged_amount, script_pubkey: tx_out.script_pubkey });
+
+    let extractor = Extractor::new(tampered.try_resolve().unwrap()).unwrap();
+    // The extractor now verifies the signature against the claimed amount before computing
+    // the fee. The signature commits to 10_000_000 sats, not 1_100, so authentication fails.
+    let err = extractor.extract_tx_with_fee_limit(max_fee, &secp).unwrap_err();
+    assert!(matches!(
+        err,
+        ExtractError::Fee(FeeError::FundingUtxo(FundingUtxoError::AmountMismatch))
+    ));
+
+    // The honest transaction can still be extracted (without fee check), it hasn't been
+    // modified, only the PSBT metadata was tampered.
+    let honest_tx2 = extractor.extract_tx();
+    assert_eq!(honest_tx2, honest_tx);
+}
+
+/// A finalized witness-only P2TR key-path spend with a high fee: the
+/// interpreter must accept the input (the Schnorr signature commits to the
+/// BIP-341 sighash which includes all input amounts), then the fee cap must
+/// reject the transaction.
+#[cfg(feature = "miniscript")]
+#[test]
+fn extract_fee_limit_accepts_witness_only_p2tr_key_spend() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+    let xonly = public_key.inner.x_only_public_key().0;
+
+    let tx_out = TxOut {
+        value: Amount::from_sat(10_000_000),
+        script_pubkey: ScriptBuf::new_p2tr(&secp, xonly, None),
+    };
+    let funding = funding_tx(0, tx_out.clone());
+    let mut input = Input::new(&OutPoint { txid: funding.compute_txid(), vout: 0 });
+    input.witness_utxo = Some(tx_out);
+    input.tap_internal_key = Some(xonly);
+    input.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
+
+    let output = Output::new(TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
+    });
+
+    let psbt = Creator::new()
+        .constructor_modifiable()
+        .input(input)
+        .expect("lock time must be determinable")
+        .output(output)
+        .expect("fixture output must be valid")
+        .psbt();
+
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let signed = signer.apply(sigs).unwrap();
+    let finalized =
+        Finalizer::new(signed.psbt().try_resolve().unwrap()).unwrap().finalize(&secp).unwrap();
+
+    let psbt = finalized.psbt();
+    let extractor = Extractor::new(psbt.try_resolve().unwrap()).unwrap();
+    let max_fee = FeeRate::from_sat_per_kwu(500);
+    assert!(matches!(
+        extractor.extract_tx_with_fee_limit(max_fee, &secp).unwrap_err(),
+        ExtractError::FeeTooHigh { .. }
+    ));
+}
+
+/// A finalized witness-only P2TR script-path (2-of-2 CHECKSIGADD) spend with
+/// a high fee: the interpreter must accept both signatures via the multisig
+/// leaf, then the fee cap must reject the transaction.
+#[cfg(feature = "miniscript")]
+#[test]
+fn extract_fee_limit_accepts_witness_only_p2tr_script_spend() {
+    let secp = Secp256k1::new();
+    let (a_keys, a_public_key) = user(1);
+    let (b_keys, b_public_key) = user(2);
+    let a_xonly = a_public_key.inner.x_only_public_key().0;
+    let b_xonly = b_public_key.inner.x_only_public_key().0;
+
+    let leaf_script = Builder::new()
+        .push_x_only_key(&a_xonly)
+        .push_opcode(OP_CHECKSIG)
+        .push_x_only_key(&b_xonly)
+        .push_opcode(OP_CHECKSIGADD)
+        .push_int(2)
+        .push_opcode(OP_NUMEQUAL)
+        .into_script();
+    let internal_key = XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap();
+    let spend_info = TaprootBuilder::new()
+        .add_leaf(0, leaf_script.clone())
+        .unwrap()
+        .finalize(&secp, internal_key)
+        .unwrap();
+    let tx_out = TxOut {
+        value: Amount::from_sat(10_000_000),
+        script_pubkey: ScriptBuf::new_p2tr_tweaked(spend_info.output_key()),
+    };
+    let funding = funding_tx(0, tx_out.clone());
+    let mut input = Input::new(&OutPoint { txid: funding.compute_txid(), vout: 0 });
+    input.witness_utxo = Some(tx_out);
+    input.non_witness_utxo = Some(funding);
+    input.tap_internal_key = Some(internal_key);
+    input.tap_merkle_root = spend_info.merkle_root();
+    let leaf_hash = leaf_script.tapscript_leaf_hash();
+    input.tap_key_origins.insert(a_xonly, (vec![leaf_hash], KeySource::default()));
+    input.tap_key_origins.insert(b_xonly, (vec![leaf_hash], KeySource::default()));
+    let control_block = spend_info
+        .control_block(&(leaf_script.clone(), LeafVersion::TapScript))
+        .expect("leaf was added to the tree");
+    input.tap_scripts.insert(control_block, (leaf_script, LeafVersion::TapScript));
+
+    let output = Output::new(TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: Builder::new().push_opcode(opcodes::OP_TRUE).into_script(),
+    });
+
+    let psbt = Creator::new()
+        .constructor_modifiable()
+        .input(input)
+        .expect("lock time must be determinable")
+        .output(output)
+        .expect("fixture output must be valid")
+        .psbt();
+
+    // Both users sign the leaf.
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&a_keys, &secp).unwrap();
+    let signer = signer.apply(sigs).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&b_keys, &secp).unwrap();
+    let signed = signer.apply(sigs).unwrap();
+    let finalized =
+        Finalizer::new(signed.psbt().try_resolve().unwrap()).unwrap().finalize(&secp).unwrap();
+
+    // Strip non_witness_utxo so the interpreter branch is exercised.
+    let mut psbt = finalized.psbt();
+    psbt.inputs[0].non_witness_utxo = None;
+
+    let extractor = Extractor::new(psbt.try_resolve().unwrap()).unwrap();
+    let max_fee = FeeRate::from_sat_per_kwu(500);
+    assert!(matches!(
+        extractor.extract_tx_with_fee_limit(max_fee, &secp).unwrap_err(),
+        ExtractError::FeeTooHigh { .. }
+    ));
 }
