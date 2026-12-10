@@ -20,10 +20,10 @@ use bitcoin::{
 use miniscript::descriptor::Wildcard;
 
 use crate::error::write_err;
-use crate::psbt::{Psbt, ResolvedPsbt};
+use crate::psbt::{OutputType, Psbt, ResolvedPsbt};
 #[cfg(feature = "miniscript")]
 use crate::roles::{FinalizeError, Finalizer};
-use crate::{FundingUtxoError, OutputType, PsbtSighashType, SignError};
+use crate::{FundingUtxoError, PsbtSighashType, SignError};
 
 /// Implements the BIP-370 Signer role.
 ///
