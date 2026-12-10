@@ -697,12 +697,6 @@ impl GetKey for Xpriv {
     }
 }
 
-/// Map of input index -> pubkey associated with secret key used to create signature for that input.
-pub type SigningKeys = BTreeMap<usize, Vec<PublicKey>>;
-
-/// Map of input index -> the error encountered while attempting to sign that input.
-pub type SigningErrors = BTreeMap<usize, SignError>;
-
 #[rustfmt::skip]
 macro_rules! impl_get_key_for_set {
     ($set:ident) => {
