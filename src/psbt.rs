@@ -407,6 +407,7 @@ impl Psbt {
     /// - sequences
     /// - unspent output data
     /// - unspent output data across different fields
+    /// - silent payments output recipient info, if support is enabled
     ///
     /// Fields absent from `self` are filled in from `other`; when both sides carry a conflicting
     /// value that does not affect signatures, the one in `self` is kept, so the function is not
