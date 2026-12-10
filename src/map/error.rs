@@ -96,7 +96,7 @@ pub enum GlobalDecodeError {
     /// Error decoding a silent payments DLEQ proof value.
     #[cfg(feature = "silent-payments")]
     SpDleq(ValueDecoderError<UnexpectedEofError>),
-    /// ECDH shares and DLEQ proofs must both be present or both absent.
+    /// ECDH shares and DLEQ proofs must be keyed by the same set of scan keys.
     #[cfg(feature = "silent-payments")]
     SpFieldMismatch,
     /// A recognized key type was routed to the unknown-key path.
@@ -121,7 +121,7 @@ impl fmt::Display for GlobalDecodeError {
             Self::MissingOutputCount => write!(f, "serialized PSBT is missing the output count"),
             #[cfg(feature = "silent-payments")]
             Self::SpFieldMismatch => {
-                write!(f, "ECDH shares and DLEQ proofs must both be present or both absent")
+                write!(f, "ECDH shares and DLEQ proofs must be keyed by the same set of scan keys")
             }
             Self::MissingUnsignedTx => write!(f, "missing unsigned tx in v0 global map"),
             Self::Version(ref e) => write_err!(f, "error decoding PSBT version"; e),
@@ -410,7 +410,7 @@ pub enum InputDecodeError {
     /// Error decoding a silent payments DLEQ proof).
     #[cfg(feature = "silent-payments")]
     SpDleq(ValueDecoderError<UnexpectedEofError>),
-    /// BIP-375: ECDH shares and DLEQ proofs must both be present or both absent.
+    /// ECDH shares and DLEQ proofs must be keyed by the same set of scan keys.
     #[cfg(feature = "silent-payments")]
     SpFieldMismatch,
     /// Error decoding the Proof of Reserves commitment (BIP-127).
@@ -468,7 +468,7 @@ impl fmt::Display for InputDecodeError {
             Self::EarlyEnd => write!(f, "called build() before completing input map decode"),
             #[cfg(feature = "silent-payments")]
             Self::SpFieldMismatch => {
-                write!(f, "ECDH shares and DLEQ proofs must both be present or both absent")
+                write!(f, "ECDH shares and DLEQ proofs must be keyed by the same set of scan keys")
             }
             Self::PorCommitment(ref e) =>
                 write_err!(f, "error decoding proof of reserves commitment"; e),

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Decoder for silent-payment global and input fields now enforces that ECDH
+  shares and DLEQ proofs must be keyed by the same set of scan keys. Any
+  difference between the scan key sets fails with
+  `GlobalDecodeError::SpFieldMismatch` or `InputDecodeError::SpFieldMismatch`.
 - Fix v0 output encoder silently dropping `PSBT_OUT_REDEEM_SCRIPT`.
 - `Extractor::new` now fails with `ExtractError::MissingOutputScript` on the
   first output with a zero length script pubkey.

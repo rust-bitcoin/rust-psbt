@@ -388,9 +388,7 @@ impl Decoder for GlobalDecoder {
 
                         #[cfg(feature = "silent-payments")]
                         {
-                            let has_ecdh = !self.sp_ecdh_shares.is_empty();
-                            let has_dleq = !self.sp_dleq_proofs.is_empty();
-                            if has_ecdh != has_dleq {
+                            if !self.sp_ecdh_shares.keys().eq(self.sp_dleq_proofs.keys()) {
                                 return Err(GlobalDecodeError::SpFieldMismatch);
                             }
                         }
