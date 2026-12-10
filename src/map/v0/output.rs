@@ -31,11 +31,10 @@ use crate::consts::PSBT_OUT_SP_V0_INFO;
 use crate::consts::PSBT_OUT_SP_V0_LABEL;
 // Re-exported for tests; from_key uses OutputKeyType enum.
 #[cfg(test)]
+use crate::consts::{PSBT_OUT_AMOUNT, PSBT_OUT_PROPRIETARY, PSBT_OUT_SCRIPT};
 use crate::consts::{
-    PSBT_OUT_AMOUNT, PSBT_OUT_PROPRIETARY, PSBT_OUT_REDEEM_SCRIPT, PSBT_OUT_SCRIPT,
-};
-use crate::consts::{
-    PSBT_OUT_TAP_INTERNAL_KEY, PSBT_OUT_TAP_TREE, PSBT_OUT_WITNESS_SCRIPT, PSBT_SEPARATOR,
+    PSBT_OUT_REDEEM_SCRIPT, PSBT_OUT_TAP_INTERNAL_KEY, PSBT_OUT_TAP_TREE, PSBT_OUT_WITNESS_SCRIPT,
+    PSBT_SEPARATOR,
 };
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::encoding::codecs::TapTreeDecoder;
@@ -53,6 +52,7 @@ pub struct OutputMapEncoder<'e> {
 }
 
 enum State<'e> {
+    RedeemScript(ScriptPair<'e>),
     WitnessScript(ScriptPair<'e>),
     Bip32Derivations(IterEncoder<OutBip32DerivationIter<'e>>),
     TapInternalKey(TapInternalKeyPair<'e>),
@@ -70,11 +70,12 @@ enum State<'e> {
 
 impl<'e> OutputMapEncoder<'e> {
     pub(crate) fn new(output: &'e Output) -> Self {
-        Self { output, state: Self::witness_script_or_next(output) }
+        Self { output, state: Self::redeem_script_or_next(output) }
     }
 
     fn next_state(&self) -> State<'e> {
         match &self.state {
+            State::RedeemScript(_) => Self::witness_script_or_next(self.output),
             State::WitnessScript(_) => Self::bip32_or_next(self.output),
             State::Bip32Derivations(_) => Self::tap_internal_key_or_next(self.output),
             State::TapInternalKey(_) => Self::tap_tree_or_next(self.output),
@@ -88,6 +89,17 @@ impl<'e> OutputMapEncoder<'e> {
             State::SpV0Label(_) => State::Separator(SeparatorEncoder::new()),
             State::Separator(_) => State::Done,
             State::Done => State::Done,
+        }
+    }
+
+    fn redeem_script_or_next(output: &'e Output) -> State<'e> {
+        if let Some(rs) = &output.redeem_script {
+            State::RedeemScript(KeyValueEncoder::from_sized_kv(
+                CompactSizeEncoder::new_u64(PSBT_OUT_REDEEM_SCRIPT),
+                rs.psbt_encoder(),
+            ))
+        } else {
+            Self::witness_script_or_next(output)
         }
     }
 
@@ -192,6 +204,7 @@ impl<'e> OutputMapEncoder<'e> {
 impl Encoder for OutputMapEncoder<'_> {
     fn current_chunk(&self) -> &[u8] {
         match &self.state {
+            State::RedeemScript(e) => e.current_chunk(),
             State::WitnessScript(e) => e.current_chunk(),
             State::Bip32Derivations(e) => e.current_chunk(),
             State::TapInternalKey(e) => e.current_chunk(),
@@ -210,6 +223,7 @@ impl Encoder for OutputMapEncoder<'_> {
 
     fn advance(&mut self) -> EncoderStatus {
         let state_finished = match &mut self.state {
+            State::RedeemScript(e) => e.advance().has_finished(),
             State::WitnessScript(e) => e.advance().has_finished(),
             State::Bip32Derivations(e) => e.advance().has_finished(),
             State::TapInternalKey(e) => e.advance().has_finished(),

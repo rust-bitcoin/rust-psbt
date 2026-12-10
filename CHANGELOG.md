@@ -2,14 +2,17 @@
 
 ## [Unreleased]
 
+- Fix v0 output encoder silently dropping `PSBT_OUT_REDEEM_SCRIPT`.
 - `Extractor::new` now fails with `ExtractError::MissingOutputScript` on the
   first output with a zero length script pubkey.
 - `Finalizer::new` now fails with `FinalizeError::MissingOutputScript` on the
   first output with a zero length script pubkey.
 - Breaking: `Signer::new` and `Updater::signer` now return a `Result`: they reject PSBTs with
   outputs missing the script pubkey (`SignError::MissingOutputScript`).
-- Patched memory exhaustion attack vector in `DleqProof` serde deserializer by limiting the allowed input size.
-- `Constructor` rejects new inputs which changes the resolved locktime of a PSBT which already has signatures.
+- Patched memory exhaustion attack vector in `DleqProof` serde deserializer by
+  limiting the allowed input size.
+- `Constructor` rejects new inputs which changes the resolved locktime of a
+  PSBT which already has signatures.
 - Fix `witness_size` to account for per-item compact size prefixes, preventing
   incorrect taproot witness ranking in pathological cases.
 
