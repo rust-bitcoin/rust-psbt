@@ -240,6 +240,10 @@ impl Signer {
                     continue;
                 };
 
+            if sk.public_key(secp) != *pk {
+                continue;
+            }
+
             let signature = match grind {
                 Grind::LowR => secp.sign_ecdsa_low_r(&msg, &sk.inner),
                 Grind::TwoBytes => secp.sign_ecdsa_grind_r(&msg, &sk.inner, 2),
@@ -311,6 +315,10 @@ impl Signer {
             } else {
                 continue;
             };
+
+            if sk.inner.x_only_public_key(secp).0 != xonly {
+                continue;
+            }
 
             // key path spend
             if let Some(internal_key) = psbt_input.tap_internal_key {
@@ -1544,6 +1552,94 @@ mod test {
             (xonly, leaf_hash),
             taproot::Signature { signature: existing, sighash_type: TapSighashType::Default },
         );
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
+    }
+
+    /// A provider key whose public key does not match the ECDSA derivation entry's key must
+    /// not produce a signature: the entry is skipped, not signed under the resolved key.
+    #[test]
+    fn signing_skips_key_not_matching_the_entrys_pubkey() {
+        use bitcoin::key::PrivateKey;
+        use bitcoin::secp256k1::SecretKey;
+        use bitcoin::Network;
+
+        let secp = Secp256k1::new();
+        let (psbt, mut key_map) = keyed_psbt();
+        // The provider resolves the entry's public key to the wrong secret key.
+        let wrong = PrivateKey::new(SecretKey::from_slice(&[2u8; 32]).unwrap(), Network::Bitcoin);
+        let pubkey = *key_map.keys().next().unwrap();
+        key_map.insert(pubkey, wrong);
+
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
+    }
+
+    /// A derivation entry pairing an unrelated public key with a key source the signer can
+    /// resolve (fingerprint and path of its own wallet) must be skipped, so a forged entry
+    /// cannot be used to obtain a signature under the resolved key.
+    #[test]
+    fn signing_skips_bip32_entry_not_deriving_to_the_entrys_pubkey() {
+        use bitcoin::bip32::{DerivationPath, Xpriv};
+        use bitcoin::key::PrivateKey;
+        use bitcoin::secp256k1::SecretKey;
+        use bitcoin::Network;
+
+        let secp = Secp256k1::new();
+        let xpriv = Xpriv::new_master(Network::Bitcoin, &[0x44; 16]).unwrap();
+        let path = "m/0".parse::<DerivationPath>().unwrap();
+        let foreign = PrivateKey::new(SecretKey::from_slice(&[2u8; 32]).unwrap(), Network::Bitcoin);
+
+        let mut psbt = keyed_psbt().0;
+        psbt.inputs[0].bip32_derivations.clear();
+        psbt.inputs[0]
+            .bip32_derivations
+            .insert(foreign.public_key(&secp), (xpriv.fingerprint(&secp), path));
+
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&xpriv, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
+    }
+
+    /// A provider key whose x-only public key does not match the taproot key-path entry's
+    /// key must not produce a key-path signature.
+    #[test]
+    fn taproot_signing_skips_key_not_matching_the_entrys_pubkey() {
+        use bitcoin::key::PrivateKey;
+        use bitcoin::secp256k1::SecretKey;
+        use bitcoin::Network;
+
+        let secp = Secp256k1::new();
+        let (psbt, mut key_map) = tr_psbt();
+        let wrong = PrivateKey::new(SecretKey::from_slice(&[2u8; 32]).unwrap(), Network::Bitcoin);
+        let pubkey = *key_map.keys().next().unwrap();
+        key_map.insert(pubkey, wrong);
+
+        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+        let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
+        assert!(matches!(result, Err(SignError::NotSigned { .. })));
+    }
+
+    /// A provider key whose x-only public key does not match the taproot script-path entry's
+    /// key must not produce script-path signatures.
+    #[test]
+    fn taproot_script_signing_skips_key_not_matching_the_entrys_pubkey() {
+        use bitcoin::key::PrivateKey;
+        use bitcoin::secp256k1::SecretKey;
+        use bitcoin::Network;
+
+        let secp = Secp256k1::new();
+        let (mut psbt, mut key_map) = tr_psbt();
+        // Turn the key-path entry into a script-path entry for one leaf.
+        let xonly = psbt.inputs[0].tap_internal_key.unwrap();
+        let leaf_hash = TapLeafHash::from_byte_array([1u8; 32]);
+        psbt.inputs[0].tap_key_origins.insert(xonly, (vec![leaf_hash], KeySource::default()));
+        let wrong = PrivateKey::new(SecretKey::from_slice(&[2u8; 32]).unwrap(), Network::Bitcoin);
+        let pubkey = *key_map.keys().next().unwrap();
+        key_map.insert(pubkey, wrong);
+
         let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
         let result = signer.signing_set_unchecked([0]).unwrap().sign(&key_map, &secp);
         assert!(matches!(result, Err(SignError::NotSigned { .. })));

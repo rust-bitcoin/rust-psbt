@@ -15,7 +15,6 @@ use psbt_v2::{
     RequiredHeightLockTime, Signer, TxModifiableFlags,
 };
 
-const PUBKEY_HEX: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const TEST_XPUB: &str = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
 const TEST_XPRIV: &str = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
 /// The BIP-174 "create" test vector (Workflow A step 1). The canonical empty PSBT with two inputs
@@ -164,6 +163,9 @@ fn v2_only_fields_in_v0_encoding() {
     // Silent payment fields survive v0 encoding as unknown keys.
     #[cfg(feature = "silent-payments")]
     {
+        const PUBKEY_HEX: &str =
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
         use psbt_v2::bitcoin::CompressedPublicKey;
         use psbt_v2::{DleqProof, SpV0Info};
 
@@ -239,9 +241,14 @@ fn sign_then_convert_preserves_signatures() {
     use psbt_v2::bitcoin::bip32::{IntoDerivationPath, Xpriv, Xpub};
     use psbt_v2::bitcoin::secp256k1::Secp256k1;
 
-    let pk = PUBKEY_HEX.parse::<PublicKey>().unwrap();
+    let secp = Secp256k1::<psbt_v2::bitcoin::secp256k1::All>::new();
+    let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
     let path = "m/0".into_derivation_path().unwrap();
     let fingerprint = TEST_XPUB.parse::<Xpub>().unwrap().fingerprint();
+    // The input is locked to the pubkey of the key at `path`, so the key source
+    // (master fingerprint + absolute path) must resolve back to that same key.
+    let pk: PublicKey =
+        Xpub::from_priv(&secp, &xpriv.derive_priv(&secp, &path).unwrap()).to_pub().into();
 
     let mut input = Input::new(&OutPoint::null());
     input.witness_utxo = Some(TxOut {
@@ -257,9 +264,6 @@ fn sign_then_convert_preserves_signatures() {
         .output(Output::new(make_tx_out(1)))
         .expect("output must be valid")
         .psbt();
-
-    let secp = Secp256k1::<psbt_v2::bitcoin::secp256k1::All>::new();
-    let xpriv = TEST_XPRIV.parse::<Xpriv>().unwrap();
 
     let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
     let sigs = signer

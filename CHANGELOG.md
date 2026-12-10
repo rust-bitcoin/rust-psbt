@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Security: `Signer` now verifies that a private key returned by `GetKey`
+  actually derives to the public key of the
+  `bip32_derivations`/`tap_key_origins` entry it was resolved for. Mismatched
+  entries are skipped. If there's no valid key to sign, `sign` is going to
+  return `SignError::NotSigned` as always.
 - Decoder for silent-payment global and input fields now enforces that ECDH
   shares and DLEQ proofs must be keyed by the same set of scan keys. Any
   difference between the scan key sets fails with

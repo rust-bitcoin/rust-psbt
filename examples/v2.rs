@@ -169,7 +169,7 @@ impl Alice {
 
     /// Signs `psbt`.
     pub fn sign(&self, psbt: Psbt) -> Result<Psbt, Box<dyn std::error::Error>> {
-        self.0.sign_ecdsa(psbt, Self::PATH, [0])
+        self.0.sign_ecdsa(psbt, [0])
     }
 
     /// Alice updates the PSBT, adding her utxo and key source.
@@ -236,15 +236,13 @@ impl Bob {
 
     /// Signs `psbt` enforcing verification of input prevout amounts
     pub fn sign_strict(&self, psbt: Psbt) -> Result<Psbt, Box<dyn std::error::Error>> {
-        // Usually we'd have to check this was our input and provide the correct key.
-        let path = Self::PATH.parse::<DerivationPath>()?;
-        let xpriv = self.0.master.derive_priv(&self.0.secp, &path)?;
-
+        // Sign with the master xpriv; the signer resolves each key source
+        // (master fingerprint + absolute derivation path) itself.
         let signer = Signer::new(psbt.try_resolve()?)?;
         let sigs = signer
             .signing_set_unchecked([1])
             .expect("owned input with full tx prevout should be signable")
-            .sign(&xpriv, &self.0.secp)
+            .sign(&self.0.master, &self.0.secp)
             .expect("signing should succeed");
         let psbt = signer.apply(sigs).unwrap().psbt();
         Ok(psbt)
@@ -312,7 +310,9 @@ impl Entity {
     ) -> Result<(PublicKey, KeySource), Box<dyn std::error::Error>> {
         let path = derivation_path.parse::<DerivationPath>()?;
         let xpriv = self.master.derive_priv(&self.secp, &path).expect("failed to derive xpriv");
-        let fingerprint = xpriv.fingerprint(&self.secp);
+        // The key source's fingerprint must be the master's: the derivation path is
+        // absolute (from the master), so that is what the signer will resolve against.
+        let fingerprint = self.master.fingerprint(&self.secp);
         let sk = xpriv.to_priv();
         Ok((sk.public_key(&self.secp), (fingerprint, path)))
     }
@@ -321,18 +321,15 @@ impl Entity {
     pub fn sign_ecdsa(
         &self,
         psbt: Psbt,
-        derivation_path: &str,
         indexes: impl IntoIterator<Item = usize>,
     ) -> Result<Psbt, Box<dyn std::error::Error>> {
-        // Usually we'd have to check this was our input and provide the correct key.
-        let path = derivation_path.parse::<DerivationPath>()?;
-        let xpriv = self.master.derive_priv(&self.secp, &path)?;
-
+        // Sign with the master xpriv; the signer resolves each key source
+        // (master fingerprint + absolute derivation path) itself.
         let signer = Signer::new(psbt.try_resolve()?)?;
         let sigs = signer
             .signing_set_unchecked(indexes)
             .expect("Malformed input, cannot be signed")
-            .sign(&xpriv, &self.secp)
+            .sign(&self.master, &self.secp)
             .expect("signing should succeed");
         let psbt = signer.apply(sigs).unwrap().psbt();
         Ok(psbt)
