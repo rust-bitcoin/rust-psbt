@@ -1386,9 +1386,7 @@ impl Decoder for InputDecoder {
                             .ok_or(InputDecodeError::MissingSpentOutputIndex)?;
                         #[cfg(feature = "silent-payments")]
                         {
-                            let has_ecdh = !self.sp_ecdh_shares.is_empty();
-                            let has_dleq = !self.sp_dleq_proofs.is_empty();
-                            if has_ecdh != has_dleq {
+                            if !self.sp_ecdh_shares.keys().eq(self.sp_dleq_proofs.keys()) {
                                 return Err(InputDecodeError::SpFieldMismatch);
                             }
                         }
@@ -2926,6 +2924,37 @@ mod test {
 
         assert_eq!(finalized.sp_ecdh_shares, input.sp_ecdh_shares);
         assert_eq!(finalized.sp_dleq_proofs, input.sp_dleq_proofs);
+    }
+
+    #[test]
+    #[cfg(feature = "silent-payments")]
+    fn decode_rejects_silent_payment_share_without_matching_proof() {
+        const SCAN_A: [u8; 33] = [
+            0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+            0x5b, 0x16, 0xf8, 0x17, 0x98,
+        ];
+        const SCAN_B: [u8; 33] = [
+            0x03, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+            0x5b, 0x16, 0xf8, 0x17, 0x98,
+        ];
+
+        let scan_a = CompressedPublicKey::from_slice(&SCAN_A).unwrap();
+        let scan_b = CompressedPublicKey::from_slice(&SCAN_B).unwrap();
+
+        let txid = Txid::hash(b"some arbitrary bytes");
+        let mut input = Input::new(&OutPoint { txid, vout: 0xab });
+        input.sp_ecdh_shares.insert(scan_a, scan_a);
+        input.sp_dleq_proofs.insert(scan_b, DleqProof([0u8; 64]));
+
+        let encoded = encode_to_vec(&input);
+        let mut decoder = InputDecoder::default();
+        let mut remaining = &encoded[..];
+        let err = decoder
+            .push_bytes(&mut remaining)
+            .expect_err("decoding must reject an ECDH share without a matching proof");
+        assert!(matches!(err, InputDecodeError::SpFieldMismatch));
     }
 
     #[cfg(feature = "miniscript")]
