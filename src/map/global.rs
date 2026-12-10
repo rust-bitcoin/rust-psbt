@@ -525,14 +525,21 @@ impl Decoder for GlobalDecoder {
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 DecoderStage::DecodingXpub { key, decoder } => {
-                    let key_source = decoder
+                    let (fingerprint, derivation_path) = decoder
                         .end()
                         .map_err(|e| GlobalDecodeError::Xpub(XpubDecodeError::KeySource(e)))?;
                     let xpub = Xpub::decode(&key.key)
                         .map_err(|e| GlobalDecodeError::Xpub(XpubDecodeError::Key(e)))?;
-                    if self.xpubs.insert(xpub, key_source).is_some() {
+
+                    if self.xpubs.contains_key(&xpub) {
                         return Err(GlobalDecodeError::DuplicateKey(key));
                     }
+
+                    if usize::from(xpub.depth) != derivation_path.len() {
+                        return Err(GlobalDecodeError::Xpub(XpubDecodeError::DepthMismatch));
+                    }
+
+                    self.xpubs.insert(xpub, (fingerprint, derivation_path));
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 DecoderStage::DecodingProprietary { key, decoder } => {
@@ -1113,6 +1120,31 @@ mod tests {
         assert!(
             matches!(res, Err(GlobalDecodeError::Xpub(_))),
             "expected Xpub error for xpub value too short, got {:?}",
+            res,
+        );
+    }
+
+    #[test]
+    fn xpub_depth_mismatch() {
+        // A depth-0 master xpub must not carry a non-empty origin path.
+        let mut decoder = GlobalDecoder::default();
+        let key_type = crate::consts::PSBT_GLOBAL_XPUB;
+        let xpub = sample_xpub();
+        let encoded = crate::encoding::encode_to_vec(&xpub);
+        // Key: compact_size(len) | key_type | xpub_bytes
+        let key_body = [&[key_type as u8][..], &encoded].concat();
+        let mut data = vec![];
+        data.push(key_body.len() as u8);
+        data.extend_from_slice(&key_body);
+        // Value: 4-byte fingerprint + one 4-byte path element.
+        data.push(0x08);
+        data.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        data.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        data.push(PSBT_SEPARATOR);
+        let res = decoder.push_bytes(&mut data.as_slice());
+        assert!(
+            matches!(res, Err(GlobalDecodeError::Xpub(XpubDecodeError::DepthMismatch))),
+            "expected DepthMismatch, got {:?}",
             res,
         );
     }

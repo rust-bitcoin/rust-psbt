@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Reject PSBT_GLOBAL_XPUB whose depth differs from the child's depth specified
+  in the key source derivation's path. Targets PSBTv2 as well as PSBTv0.
 - Breaking: Un-expose `OutputType` from the package's API.
 - Security: `Signer` now verifies that a private key returned by `GetKey`
   actually derives to the public key of the

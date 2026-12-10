@@ -181,6 +181,8 @@ pub enum XpubDecodeError {
     Key(bip32::Error),
     /// Error decoding the key source (fingerprint + derivation path) from the value.
     KeySource(KeySourceDecodeError),
+    /// The xpub's depth doesn't match the derivation path depth.
+    DepthMismatch,
 }
 
 impl fmt::Display for XpubDecodeError {
@@ -188,6 +190,8 @@ impl fmt::Display for XpubDecodeError {
         match self {
             Self::Key(ref e) => write_err!(f, "invalid xpub"; e),
             Self::KeySource(ref e) => write_err!(f, "error decoding xpub key source"; e),
+            Self::DepthMismatch =>
+                write!(f, "the xpub's depth doesn't match the derivation path depth"),
         }
     }
 }
@@ -198,6 +202,7 @@ impl std::error::Error for XpubDecodeError {
         match self {
             Self::Key(ref e) => Some(e),
             Self::KeySource(ref e) => Some(e),
+            Self::DepthMismatch => None,
         }
     }
 }
