@@ -1308,4 +1308,40 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    #[cfg(feature = "silent-payments")]
+    fn decode_rejects_silent_payment_share_without_matching_proof() {
+        const SCAN_A: [u8; 33] = [
+            0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+            0x5b, 0x16, 0xf8, 0x17, 0x98,
+        ];
+        const SCAN_B: [u8; 33] = [
+            0x03, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+            0x5b, 0x16, 0xf8, 0x17, 0x98,
+        ];
+
+        let mut bytes = alloc::vec![
+            // ECDH share pair: key-length 34 | type 0x1d | scan key | value-length 33 | share.
+            0x22,
+            crate::consts::PSBT_IN_SP_ECDH_SHARE as u8,
+        ];
+        bytes.extend_from_slice(&SCAN_A);
+        bytes.push(0x21);
+        bytes.extend_from_slice(&SCAN_A);
+        // DLEQ proof pair keyed by a different scan key: type 0x1e, value-length 64.
+        bytes.extend_from_slice(&[0x22, crate::consts::PSBT_IN_SP_DLEQ as u8]);
+        bytes.extend_from_slice(&SCAN_B);
+        bytes.push(0x40);
+        bytes.extend_from_slice(&[0x00; 64]);
+        bytes.push(crate::consts::PSBT_SEPARATOR);
+
+        let mut decoder = InputMapDecoder::default();
+        let err = decoder
+            .push_bytes(&mut bytes.as_slice())
+            .expect_err("decoding must reject an ECDH share without a matching proof");
+        assert!(matches!(err, InputDecodeError::SpFieldMismatch));
+    }
 }
