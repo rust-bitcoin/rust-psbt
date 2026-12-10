@@ -823,6 +823,12 @@ impl Decoder for InputMapDecoder {
                 match bytes.split_first() {
                     Some((&PSBT_SEPARATOR, rest)) => {
                         *bytes = rest;
+                        #[cfg(feature = "silent-payments")]
+                        {
+                            if !self.sp_ecdh_shares.keys().eq(self.sp_dleq_proofs.keys()) {
+                                return Err(InputDecodeError::SpFieldMismatch);
+                            }
+                        }
                         let input = InputV0 {
                             non_witness_utxo: self.non_witness_utxo.take(),
                             witness_utxo: self.witness_utxo.take(),
