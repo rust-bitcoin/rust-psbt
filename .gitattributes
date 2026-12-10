@@ -1,0 +1,2 @@
+# Reduce merge conflicts on the changelog by keeping lines from both branches.
+CHANGELOG.md merge=union
