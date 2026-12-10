@@ -304,6 +304,8 @@ pub enum SignatureSource {
     TapKey,
     /// A taproot script-spend signature identified by its key and leaf hash.
     TapScript(XOnlyPublicKey, TapLeafHash),
+    /// A signature already embedded in the input's finalized scriptSig or witness.
+    FinalScript,
 }
 
 impl fmt::Display for SignatureSource {
@@ -313,6 +315,7 @@ impl fmt::Display for SignatureSource {
             Self::TapKey => write!(f, "taproot key-spend signature"),
             Self::TapScript(key, leaf_hash) =>
                 write!(f, "taproot script-spend signature for {} in leaf {}", key, leaf_hash),
+            Self::FinalScript => write!(f, "signature in the finalized script"),
         }
     }
 }

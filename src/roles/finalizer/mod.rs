@@ -294,30 +294,38 @@ mod tests {
     }
 
     #[test]
-    fn interpreter_check_rejects_tampered_witness() {
+    fn finalize_enforces_declared_sighash_type() {
         let secp = Secp256k1::verification_only();
-        let signed = signed_psbt();
-        let pk_bytes = signed.inputs[0].bip32_derivations.keys().next().unwrap().to_bytes();
-        let mut finalized = Finalizer::new(signed.try_resolve().unwrap())
+
+        // Sign with an explicit SIGHASH_NONE declaration and finalize: the final witness's
+        // signature commits to none of the outputs. This is the positive case: the interpreter
+        // check accepts the signature because it matches the input's declaration.
+        let mut unsigned = unsigned_psbt();
+        unsigned.inputs[0].sighash_type = Some(bitcoin::EcdsaSighashType::None.into());
+        let mut finalized = Finalizer::new(sign(unsigned).try_resolve().unwrap())
             .unwrap()
             .finalize(&secp)
-            .expect("valid psbt must finalize")
+            .expect("a declared SIGHASH_NONE signature must finalize")
             .psbt();
 
-        // A correctly finalized PSBT passes the interpreter check.
-        Finalizer::interpreter_check(&finalized.clone().try_resolve().unwrap(), &secp)
-            .expect("valid finalized psbt must pass");
-
-        // Tamper with the final script witness so the interpreter rejects the input.
-        let witness = finalized.inputs[0].final_script_witness.as_mut().unwrap();
-        witness.clear();
-        witness.push([1u8; 64]); // garbage "signature"
-        witness.push(pk_bytes);
-
-        assert!(
-            Finalizer::interpreter_check(&finalized.try_resolve().unwrap(), &secp).is_err(),
-            "tampered witness must be rejected"
-        );
+        // With a fabricated contradicting declaration the final-script signature is rejected.
+        // Finalization clears the input's declaration (BIP-174), so a declaration set on an
+        // already-finalized input is the one the check honors.
+        finalized.inputs[0].sighash_type = Some(crate::PsbtSighashType::ALL);
+        let errors = Finalizer::new(finalized.try_resolve().unwrap())
+            .unwrap()
+            .finalize(&secp)
+            .expect_err("SIGHASH_NONE signature must not pass a SIGHASH_ALL declaration");
+        assert_eq!(errors.len(), 1);
+        match &errors[0] {
+            FinalizeError::SignatureSighashType(e) => {
+                assert_eq!(e.input_index, 0);
+                assert_eq!(e.source, crate::SignatureSource::FinalScript);
+                assert_eq!(e.got, crate::PsbtSighashType::from(bitcoin::EcdsaSighashType::None));
+                assert_eq!(e.declared, Some(crate::PsbtSighashType::ALL));
+            }
+            other => panic!("expected a sighash type error, got {:?}", other),
+        }
     }
 
     #[test]
