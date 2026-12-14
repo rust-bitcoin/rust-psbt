@@ -885,15 +885,18 @@ impl Input {
     /// cannot be finalized even though they are consensus-valid.
     #[cfg(feature = "miniscript")]
     pub(crate) fn get_descriptor(&self) -> Result<Descriptor<bitcoin::PublicKey>, InputError> {
-        // Use BIP32 Derivation to get set of all possible keys.
-        let map: BTreeMap<hash160::Hash, bitcoin::PublicKey> = self
-            .bip32_derivations
-            .keys()
-            .map(|key| (key.pubkey_hash().to_raw_hash(), *key))
-            .collect();
-
         // Figure out Scriptpubkey
         let script_pubkey = &self.funding_utxo().expect("guaranteed by Finalizer").script_pubkey;
+
+        // Builds a `hash160(pubkey) -> pubkey` map from this input's BIP32 derivations, used to
+        // substitute raw pubkey-hash fragments when decoding a miniscript descriptor. Only built
+        // for the descriptor kinds that actually need it (Wsh, ShWsh, bare).
+        let descriptor_key_map = || -> BTreeMap<hash160::Hash, bitcoin::PublicKey> {
+            self.bip32_derivations
+                .keys()
+                .map(|key| (key.pubkey_hash().to_raw_hash(), *key))
+                .collect()
+        };
 
         // 1. `PK`: creates a `Pk` descriptor(does not check if partial sig is given)
         if script_pubkey.is_p2pk() {
@@ -940,7 +943,7 @@ impl Input {
                 let ms =
                     Miniscript::<bitcoin::PublicKey, Segwitv0>::decode_consensus(witness_script)
                         .map_err(InputError::MiniscriptError)?;
-                Ok(Descriptor::new_wsh(ms.substitute_raw_pkh(&map))
+                Ok(Descriptor::new_wsh(ms.substitute_raw_pkh(&descriptor_key_map()))
                     .map_err(InputError::MiniscriptError)?)
             } else {
                 Err(InputError::MissingWitnessScript)
@@ -968,7 +971,7 @@ impl Input {
                                 witness_script,
                             )
                             .map_err(InputError::MiniscriptError)?;
-                            Ok(Descriptor::new_sh_wsh(ms.substitute_raw_pkh(&map))
+                            Ok(Descriptor::new_sh_wsh(ms.substitute_raw_pkh(&descriptor_key_map()))
                                 .map_err(InputError::MiniscriptError)?)
                         } else {
                             Err(InputError::MissingWitnessScript)
@@ -1015,7 +1018,7 @@ impl Input {
             }
             let ms = Miniscript::<bitcoin::PublicKey, BareCtx>::decode_consensus(script_pubkey)
                 .map_err(InputError::MiniscriptError)?;
-            Ok(Descriptor::new_bare(ms.substitute_raw_pkh(&map))
+            Ok(Descriptor::new_bare(ms.substitute_raw_pkh(&descriptor_key_map()))
                 .map_err(InputError::MiniscriptError)?)
         }
     }
