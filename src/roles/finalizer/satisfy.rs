@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use crate::bitcoin::hashes::{hash160, sha256d, Hash};
 use crate::bitcoin::key::XOnlyPublicKey;
 use crate::bitcoin::taproot::{self, ControlBlock, LeafVersion, TapLeafHash};
-use crate::bitcoin::{absolute, ecdsa, relative, ScriptBuf, Sequence};
+use crate::bitcoin::{absolute, ecdsa, relative, transaction, ScriptBuf, Sequence};
 use crate::map::input::Input;
 use crate::miniscript::{MiniscriptKey, Preimage32, Satisfier, SigType, ToPublicKey};
 
@@ -26,6 +26,8 @@ pub(crate) struct InputSatisfier<'a> {
     ///
     /// [BIP-370]: <https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki>
     pub(crate) lock_time: absolute::LockTime,
+    /// The transaction version from the PSBT global map.
+    pub(crate) tx_version: transaction::Version,
 }
 
 impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for InputSatisfier<'_> {
@@ -91,6 +93,10 @@ impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for InputSatisfier<'_> {
     }
 
     fn check_older(&self, n: relative::LockTime) -> bool {
+        // BIP-112: CHECKSEQUENCEVERIFY is only active when version >= 2.
+        if self.tx_version < transaction::Version::TWO {
+            return false;
+        }
         // Sequence defaults to MAX if not set.
         match relative::LockTime::from_sequence(self.input.sequence.unwrap_or(Sequence::MAX)) {
             Err(_) => false,
@@ -146,10 +152,15 @@ mod tests {
 
     type Pk = bitcoin::PublicKey;
 
-    fn assert_check_older(expected: bool, sequence: Option<Sequence>, required_height: u16) {
+    fn assert_check_older(
+        expected: bool,
+        sequence: Option<Sequence>,
+        required_height: u16,
+        tx_version: bitcoin::transaction::Version,
+    ) {
         let mut input = Input::new(&OutPoint::null());
         input.sequence = sequence;
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO, tx_version };
         assert_eq!(
             expected,
             <InputSatisfier as Satisfier<Pk>>::check_older(
@@ -162,19 +173,42 @@ mod tests {
     #[test]
     fn check_older_rejects_disabled_csv() {
         // An omitted/max sequence disables CSV, check_older must return false.
-        assert_check_older(false, None, 10);
+        assert_check_older(false, None, 10, bitcoin::transaction::Version::TWO);
     }
 
     #[test]
     fn check_older_rejects_insufficient_sequence() {
         // CSV is enabled but the sequence is less than required.
-        assert_check_older(false, Some(Sequence::from_consensus(10)), 100);
+        assert_check_older(
+            false,
+            Some(Sequence::from_consensus(10)),
+            100,
+            bitcoin::transaction::Version::TWO,
+        );
     }
 
     #[test]
     fn check_older_accepts_sufficient_sequence() {
         // CSV is enabled and the sequence meets the required lock time.
-        assert_check_older(true, Some(Sequence::from_consensus(10)), 10);
+        assert_check_older(
+            true,
+            Some(Sequence::from_consensus(10)),
+            10,
+            bitcoin::transaction::Version::TWO,
+        );
+    }
+
+    #[test]
+    fn check_older_rejects_version_below_2() {
+        // BIP-112: CSV requires nVersion >= 2. A version-1 transaction must
+        // never report an older(n) fragment as satisfiable, regardless of
+        // the sequence number.
+        assert_check_older(
+            false,
+            Some(Sequence::from_consensus(10)),
+            10,
+            bitcoin::transaction::Version::ONE,
+        );
     }
 
     #[test]
@@ -201,7 +235,11 @@ mod tests {
         let mut input = Input::new(&OutPoint::null());
         input.tap_internal_key = Some(xonly);
         input.tap_key_sig = Some(sig);
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert_eq!(
             <InputSatisfier as Satisfier<Pk>>::lookup_tap_key_spend_sig(&sat, &pk),
             Some(sig),
@@ -219,7 +257,11 @@ mod tests {
         let cb = ControlBlock::decode(&cb_bytes).unwrap();
         let mut input = Input::new(&OutPoint::null());
         input.tap_scripts.insert(cb, (ScriptBuf::new(), LeafVersion::TapScript));
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert!(<InputSatisfier as Satisfier<Pk>>::lookup_tap_control_block_map(&sat).is_some());
     }
 
@@ -233,7 +275,11 @@ mod tests {
         let mut input = Input::new(&OutPoint::null());
         input.partial_sigs.insert(pk, sig);
         let pkh = pk.to_pubkeyhash(SigType::Ecdsa);
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert_eq!(
             <InputSatisfier as Satisfier<Pk>>::lookup_raw_pkh_ecdsa_sig(&sat, &pkh),
             Some((pk, sig)),
@@ -247,7 +293,11 @@ mod tests {
         let mut input = Input::new(&OutPoint::null());
         input.bip32_derivations.insert(pk, ks);
         let pkh = pk.to_pubkeyhash(SigType::Ecdsa);
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_raw_pkh_pk(&sat, &pkh), Some(pk),);
     }
 
@@ -262,7 +312,11 @@ mod tests {
         let mut input = Input::new(&OutPoint::null());
         input.tap_script_sigs.insert((xonly, leaf), sig);
         let pkh = xonly.to_pubkeyhash(SigType::Schnorr);
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         // Both conditions match, returns Some.
         assert_eq!(
             <InputSatisfier as Satisfier<Pk>>::lookup_raw_pkh_tap_leaf_script_sig(
@@ -288,7 +342,11 @@ mod tests {
         let hash = hash160::Hash::hash(&preimage);
         let mut input = Input::new(&OutPoint::null());
         input.hash160_preimages.insert(hash, preimage.to_vec()).unwrap();
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_hash160(&sat, &hash), Some(preimage),);
     }
 
@@ -298,7 +356,11 @@ mod tests {
         let hash = sha256::Hash::hash(&preimage);
         let mut input = Input::new(&OutPoint::null());
         input.sha256_preimages.insert(hash, preimage.to_vec()).unwrap();
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_sha256(&sat, &hash), Some(preimage),);
     }
 
@@ -309,7 +371,11 @@ mod tests {
         let hash = hash256::Hash::from_raw_hash(sha256d_hash);
         let mut input = Input::new(&OutPoint::null());
         input.hash256_preimages.insert(sha256d_hash, preimage.to_vec()).unwrap();
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert_eq!(<InputSatisfier as Satisfier<Pk>>::lookup_hash256(&sat, &hash), Some(preimage),);
     }
 
@@ -319,7 +385,11 @@ mod tests {
         let hash = ripemd160::Hash::hash(&preimage);
         let mut input = Input::new(&OutPoint::null());
         input.ripemd160_preimages.insert(hash, preimage.to_vec()).unwrap();
-        let sat = InputSatisfier { input: &input, lock_time: absolute::LockTime::ZERO };
+        let sat = InputSatisfier {
+            input: &input,
+            lock_time: absolute::LockTime::ZERO,
+            tx_version: bitcoin::transaction::Version::TWO,
+        };
         assert_eq!(
             <InputSatisfier as Satisfier<Pk>>::lookup_ripemd160(&sat, &hash),
             Some(preimage),
