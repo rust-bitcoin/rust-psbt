@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Breaking: Bound binary serde request for `DleqProof` to exactly 64 bytes,
+  avoiding over-allocation from untrusted input. Changes the non-human-readable
+  serde wire representation, so data serialized with earlier versions does not
+  round-trip.
 - Fix fee-inflation gap by requiring P2TR inputs to still supply a full
   `non_witness_utxo`.
 - Fail `combine` when output's `sp_v0_info` fields differ.

@@ -28,7 +28,13 @@ impl serde::Serialize for DleqProof {
         if serializer.is_human_readable() {
             serializer.serialize_str(&bitcoin::hex::DisplayHex::to_lower_hex_string(&self.0[..]))
         } else {
-            serializer.serialize_bytes(&self.0[..])
+            use serde::ser::SerializeTuple;
+
+            let mut tuple = serializer.serialize_tuple(64)?;
+            for byte in &self.0 {
+                tuple.serialize_element(byte)?;
+            }
+            tuple.end()
         }
     }
 }
@@ -70,23 +76,27 @@ impl<'de> serde::Deserialize<'de> for DleqProof {
             deserializer.deserialize_str(HexVisitor)
         } else {
             struct BytesVisitor;
-            impl serde::de::Visitor<'_> for BytesVisitor {
+            impl<'de> serde::de::Visitor<'de> for BytesVisitor {
                 type Value = DleqProof;
 
                 fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
                     f.write_str("64 bytes")
                 }
 
-                fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
+                fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
                 where
-                    E: serde::de::Error,
+                    A: serde::de::SeqAccess<'de>,
                 {
-                    DleqProof::try_from(v).map_err(|e| {
-                        E::custom(format!("expected {} bytes, got {}", e.expected, e.got))
-                    })
+                    let mut bytes = [0; 64];
+                    for (i, byte) in bytes.iter_mut().enumerate() {
+                        *byte = seq
+                            .next_element()?
+                            .ok_or_else(|| serde::de::Error::invalid_length(i, &self))?;
+                    }
+                    Ok(DleqProof(bytes))
                 }
             }
-            deserializer.deserialize_bytes(BytesVisitor)
+            deserializer.deserialize_tuple(64, BytesVisitor)
         }
     }
 }
@@ -205,7 +215,7 @@ mod tests {
     mod serde_tests {
         use alloc::string::ToString;
 
-        use serde::de::value::{Error as ValueError, StrDeserializer};
+        use serde::de::value::{Error as ValueError, SeqDeserializer, StrDeserializer};
 
         use super::DleqProof;
 
@@ -228,6 +238,52 @@ mod tests {
             let deserializer = StrDeserializer::<ValueError>::new(&hex);
             let proof = <DleqProof as serde::Deserialize>::deserialize(deserializer).unwrap();
             assert_eq!(proof.as_bytes(), &[0x42; 64]);
+        }
+
+        struct FixedWidthProbe;
+
+        impl<'de> serde::Deserializer<'de> for FixedWidthProbe {
+            type Error = ValueError;
+
+            fn is_human_readable(&self) -> bool { false }
+
+            fn deserialize_any<V>(self, _visitor: V) -> Result<V::Value, Self::Error>
+            where
+                V: serde::de::Visitor<'de>,
+            {
+                Err(<ValueError as serde::de::Error>::custom("unexpected unbounded request"))
+            }
+
+            fn deserialize_tuple<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
+            where
+                V: serde::de::Visitor<'de>,
+            {
+                assert_eq!(len, 64, "DLEQ proof did not request exactly 64 bytes");
+                visitor.visit_seq(SeqDeserializer::<_, ValueError>::new([0u8; 64].into_iter()))
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple_struct map
+                struct enum identifier ignored_any
+            }
+        }
+
+        #[test]
+        fn binary_deserialization_uses_a_bounded_fixed_width_request() {
+            // Only an exactly-64-element tuple request succeeds; an unbounded request
+            // (bytes/any) errors, which is what a variable-width encoding would do.
+            let proof = <DleqProof as serde::Deserialize>::deserialize(FixedWidthProbe)
+                .expect("DLEQ proof requested a variable-size byte buffer");
+            assert_eq!(proof.as_bytes(), &[0u8; 64]);
+        }
+
+        #[test]
+        fn round_trip_is_fixed_width() {
+            let proof = DleqProof([0x42; 64]);
+            let bytes = postcard::to_allocvec(&proof).unwrap();
+            assert_eq!(bytes.len(), 64);
+            assert_eq!(postcard::from_bytes::<DleqProof>(&bytes).unwrap(), proof);
         }
     }
 }
