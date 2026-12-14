@@ -60,10 +60,13 @@ impl Signer {
     ///
     /// **Fee-burn safety** requires one of two conditions across the whole PSBT:
     ///
-    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash,
-    ///    the BIP-341 sighash commits to *all* input amounts, so a forged value on
-    ///    any input invalidates the P2TR signature. [`sign`](SigningSet::sign)
-    ///    enforces that this input actually produces a signature.
+    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash
+    ///    *and* carries its own [`non_witness_utxo`]. The [`non_witness_utxo`]
+    ///    authenticates the input's amount and scriptPubKey (so it is genuinely a
+    ///    P2TR spend whose signature must be broadcast); the BIP-341 sighash then
+    ///    commits to *all* input amounts, so a forged value on any other input
+    ///    invalidates the P2TR signature. [`sign`](SigningSet::sign) enforces that
+    ///    this input actually produces a signature.
     /// 2. Every input carries a [`non_witness_utxo`] so each value can be
     ///    cryptographically verified independently.
     ///
@@ -76,7 +79,9 @@ impl Signer {
         let set = self.signing_set_unchecked(indexes)?;
 
         let protected = set.inputs.iter().any(|si| {
-            matches!(si.output_type, OutputType::Tr) && !si.sighash_ty.is_anyone_can_pay()
+            matches!(si.output_type, OutputType::Tr)
+                && !si.sighash_ty.is_anyone_can_pay()
+                && self.psbt.inputs[si.index].non_witness_utxo.is_some()
         });
         if !protected {
             for input in &self.psbt.inputs {
@@ -1391,16 +1396,21 @@ mod test {
     }
 
     #[test]
-    fn signable_input_rejects_taproot_but_signable_inputs_accepts_it() {
-        // P2TR with funding UTXOs for all inputs is accepted: signing_set validates
-        // every input has a funding UTXO when any input is P2TR non-ANYONECANPAY.
+    fn witness_only_p2tr_is_rejected_without_non_witness_utxo() {
+        // A witness-only P2TR input carries an unauthenticated amount, so it cannot
+        // serve as the fee-burn protector for the strict `signing_set` path. Like any
+        // other witness-only input, it is rejected when no P2TR input with its own
+        // `non_witness_utxo` protects the transaction.
         let xonly = XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap();
         let script_pubkey = ScriptBuf::new_p2tr(&Secp256k1::verification_only(), xonly, None);
         let mut psbt = single_input_psbt();
         psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
 
         let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
-        assert!(signer.signing_set([0]).is_ok());
+        assert_eq!(
+            signer.signing_set([0]).unwrap_err(),
+            SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
+        );
     }
 
     #[test]

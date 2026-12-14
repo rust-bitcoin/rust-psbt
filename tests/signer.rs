@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use bitcoin::opcodes;
 use psbt_v2::bitcoin::absolute::LockTime;
 use psbt_v2::bitcoin::bip32::KeySource;
-use psbt_v2::bitcoin::hashes::Hash;
 use psbt_v2::bitcoin::opcodes::all::{OP_CHECKMULTISIG, OP_CHECKSIG, OP_CHECKSIGADD, OP_NUMEQUAL};
 use psbt_v2::bitcoin::script::Builder;
 use psbt_v2::bitcoin::secp256k1::{Secp256k1, SecretKey, XOnlyPublicKey};
@@ -21,7 +20,6 @@ use psbt_v2::bitcoin::taproot::TaprootBuilder;
 use psbt_v2::bitcoin::transaction::Version;
 use psbt_v2::bitcoin::{
     ecdsa, Amount, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Transaction, TxIn, TxOut,
-    Txid,
 };
 use psbt_v2::{
     Count, Creator, FundingUtxoError, Global, Grind, Input, Output, Psbt, PsbtSighashType,
@@ -75,10 +73,11 @@ fn strict_validation_allocations(input_count: u32) -> usize {
     );
     let inputs = (0..input_count)
         .map(|index| {
-            let mut input =
-                Input::new(&OutPoint { txid: Txid::from_byte_array([3u8; 32]), vout: index });
-            input.witness_utxo =
-                Some(TxOut { value: Amount::from_sat(1_000), script_pubkey: script.clone() });
+            let tx_out = TxOut { value: Amount::from_sat(1_000), script_pubkey: script.clone() };
+            let funding = funding_tx(index as usize, tx_out.clone());
+            let mut input = Input::new(&OutPoint { txid: funding.compute_txid(), vout: index });
+            input.witness_utxo = Some(tx_out);
+            input.non_witness_utxo = Some(funding);
             input
         })
         .collect();
@@ -165,8 +164,9 @@ fn wpkh_input(public_key: PublicKey, vout: usize, funding: Funding) -> Input {
     input
 }
 
-/// A witness-only P2TR key-path input worth 1,000 sats whose internal key is `public_key`'s,
-/// recorded in `tap_key_origins`.
+/// A fully-funded P2TR key-path input worth 1,000 sats whose internal key is `public_key`'s,
+/// recorded in `tap_key_origins`. Carries its own `non_witness_utxo` so it is an
+/// authenticated fee-inflation protector under the strict `signing_set` path.
 fn tr_input(public_key: PublicKey) -> Input {
     let secp = Secp256k1::verification_only();
     let xonly = public_key.inner.x_only_public_key().0;
@@ -177,6 +177,7 @@ fn tr_input(public_key: PublicKey) -> Input {
     let funding_tx = funding_tx(0, tx_out.clone());
     let mut input = Input::new(&OutPoint { txid: funding_tx.compute_txid(), vout: 0 });
     input.witness_utxo = Some(tx_out);
+    input.non_witness_utxo = Some(funding_tx);
     input.tap_internal_key = Some(xonly);
     input.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
     input
