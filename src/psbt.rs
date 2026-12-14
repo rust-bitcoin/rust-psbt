@@ -515,11 +515,17 @@ impl Psbt {
         Ok(&self.inputs[index])
     }
 
-    /// Calculates transaction fee.
+    /// Calculates the transaction fee **without** authenticating funding amounts.
+    ///
+    /// Trusts the [`witness_utxo`](crate::Input::witness_utxo) and
+    /// [`non_witness_utxo`](crate::Input::non_witness_utxo) fields as-is.
+    /// Callers that have not independently verified the input amounts should
+    /// prefer `Extractor::extract_tx_with_fee_limit` (requires the `miniscript`
+    /// feature) to guard against forged metadata.
     ///
     /// 'Fee' being the amount that will be paid for mining a transaction with the current inputs
     /// and outputs i.e., the difference in value of the total inputs and the total outputs.
-    pub fn fee(&self) -> Result<Amount, FeeError> {
+    pub fn fee_unchecked(&self) -> Result<Amount, FeeError> {
         // For the inputs we have to get the value from the input UTXOs.
         let input_value = self.iter_funding_utxos().try_fold(0u64, |acc, input| {
             let val = input.map_err(FeeError::FundingUtxo)?.value.to_sat();
