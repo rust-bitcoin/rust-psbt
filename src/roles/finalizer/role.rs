@@ -309,7 +309,8 @@ impl Finalizer {
     fn final_scripts(&self, input: &Input, malleable: bool) -> Result<FinalScripts, InputError> {
         let output_type = input.output_type().map_err(|_| InputError::UnknownOutputType)?;
         let lock_time = self.0.lock_time();
-        let sat = InputSatisfier { input, lock_time };
+        let tx_version = self.0.global.tx_version;
+        let sat = InputSatisfier { input, lock_time, tx_version };
 
         Ok(match output_type {
             OutputType::Wpkh | OutputType::Wsh => {
