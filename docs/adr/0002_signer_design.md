@@ -24,14 +24,18 @@ let sigs = set.sign(&keys, &secp)?;     // Produce detached signatures.
 let signer = signer.apply(sigs)?;       // Atomic write.
 ```
 
-The fee-inflation attack[^2] is why `signing_set` takes an explicit set of
-indexes: the caller declares which inputs are theirs and they intend to sign.
-If the set includes a P2TR input with a non-ANYONECANPAY sighash, the BIP-341
-commitment to all input amounts protects the whole PSBT. Otherwise `signing_set`
-requires a verifiable `non_witness_utxo` on every input, preventing an untrusted
-party from lying about another input's value. A `signing_set_unchecked` which
-skips the fee-inflation checks is exposed for scenarios where the caller knows they
-are safe.
+The fee-inflation attack[^2] is why `signing_set` takes an explicit set
+of indexes: the caller declares which inputs are theirs and they intend to
+sign. If the set includes a P2TR input with a non-ANYONECANPAY sighash, the
+BIP-341 commitment to all input amounts protects the whole PSBT. That P2TR
+protector must *itself* carry a `non_witness_utxo`. A witness-only P2TR's
+funding is unauthenticated, so a malicious coordinator could relabel a real
+P2WPKH input as a low-value witness P2TR, and use the forged amount to harvest
+ECDSA signatures across signing sessions. If the set does not include a P2TR
+input, the `signing_set` requires a verifiable `non_witness_utxo` on *every*
+input, preventing an untrusted party from lying about another input's value.
+A `signing_set_unchecked` which skips the fee-inflation checks is exposed for
+scenarios where the caller knows they are safe.
 
 Verification returns a value whose type is the proof. `SignableInput` is a
 private struct created by `SignableInput::new()`, which runs every structural

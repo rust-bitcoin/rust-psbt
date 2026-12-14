@@ -105,10 +105,37 @@ fn all_inputs_full_utxo_accepted() {
     assert!(signer.signing_set([0]).is_ok());
 }
 
-/// A P2TR input with non-ANYONECANPAY sighash protects the transaction, so witness-only
-/// non-P2TR inputs are accepted.
+/// An authenticated P2TR input (carrying its own `non_witness_utxo`) with a
+/// non-ANYONECANPAY sighash protects the transaction, so witness-only non-P2TR
+/// inputs are accepted.
 #[test]
 fn p2tr_non_acp_protects_witness_only_inputs() {
+    let (_, public_key) = user(1);
+    let xonly = public_key.inner.x_only_public_key().0;
+    let secp_verify = Secp256k1::verification_only();
+    let tr_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2tr(&secp_verify, xonly, None),
+    };
+    let tr_funding = funding_tx(0, tr_out.clone());
+    let mut tr = Input::new(&OutPoint { txid: tr_funding.compute_txid(), vout: 0 });
+    tr.witness_utxo = Some(tr_out);
+    tr.non_witness_utxo = Some(tr_funding);
+    tr.tap_internal_key = Some(xonly);
+    tr.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
+
+    let wpkh = wpkh_input(public_key, 0, Funding::WitnessOnly);
+    let psbt = unsigned_psbt(vec![wpkh, tr]);
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    // Signing just the P2TR input -- it uses DEFAULT (non-ACP) and carries its own
+    // non-witness UTXO, so it protects the witness-only P2WPKH input.
+    assert!(signer.signing_set([1]).is_ok());
+}
+
+/// A witness-only P2TR input has an unauthenticated amount and therefore cannot
+/// protect other witness-only inputs. Rejects with [`MissingNonWitnessUtxo`].
+#[test]
+fn witness_only_p2tr_does_not_protect_witness_only_inputs() {
     let (_, public_key) = user(1);
     let xonly = public_key.inner.x_only_public_key().0;
     let secp_verify = Secp256k1::verification_only();
@@ -125,8 +152,12 @@ fn p2tr_non_acp_protects_witness_only_inputs() {
     let wpkh = wpkh_input(public_key, 0, Funding::WitnessOnly);
     let psbt = unsigned_psbt(vec![wpkh, tr]);
     let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
-    // Signing just the P2TR input -- it uses DEFAULT (non-ACP), so it protects.
-    assert!(signer.signing_set([1]).is_ok());
+    // Signing just the (witness-only) P2TR input: it cannot protect the witness-only
+    // P2WPKH input, so the whole PSBT is rejected for a missing non-witness UTXO.
+    assert_eq!(
+        signer.signing_set([1]).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
+    );
 }
 
 /// Without P2TR protection, a witness-only input is rejected with [`MissingNonWitnessUtxo`].
@@ -209,7 +240,7 @@ fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
     let xonly = public_key.inner.x_only_public_key().0;
     let secp_verify = Secp256k1::verification_only();
 
-    // Input 0: P2TR with valid witness UTXO.
+    // Input 0: P2TR with its own non-witness UTXO (an authenticated protector).
     let tr_out = TxOut {
         value: Amount::from_sat(1_000),
         script_pubkey: ScriptBuf::new_p2tr(&secp_verify, xonly, None),
@@ -217,6 +248,7 @@ fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
     let tr_funding = funding_tx(0, tr_out.clone());
     let mut tr = Input::new(&OutPoint { txid: tr_funding.compute_txid(), vout: 0 });
     tr.witness_utxo = Some(tr_out);
+    tr.non_witness_utxo = Some(tr_funding);
     tr.tap_internal_key = Some(xonly);
     tr.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
 
@@ -229,7 +261,8 @@ fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
     let psbt = unsigned_psbt(vec![tr, empty]);
     let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
 
-    // signing_set succeeds: P2TR in set, so protected == true, non-witness loop skipped.
+    // signing_set succeeds: the authenticated P2TR is in the set, so the
+    // non-witness loop is skipped for input 1.
     let secp = Secp256k1::new();
     let set = signer.signing_set([0]).unwrap();
     // signing must fail because input 1 has no UTXO for Prevouts::All.
