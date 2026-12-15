@@ -190,7 +190,7 @@ mod workflow {
     fn signer_adds_second_partial_signature() {
         // The vector expects a signature with a plain RFC6979 nonce, but the Signer grinds for
         // low-R like Bitcoin Core, so it produces a different, valid signature. The strict signer
-        // case in fuzz.json signs the same input and expects the low-R signature.
+        // case in bipless.json signs the same input and expects the low-R signature.
         bip174("Workflow A (step 5): with the PSBT produced in step 4 of Workflow A, a Signer adds the second partial signature of the second input of the PSBT");
     }
 
