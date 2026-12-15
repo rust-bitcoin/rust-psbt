@@ -38,9 +38,16 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["std"]
-std = ["bitcoin/std", "bitcoin-consensus-encoding/std", "miniscript?/std", "secp256k1-33?/std"]
-rand = ["std", "bitcoin/rand-std"]
+default = ["std", "rand"]
+std = [
+    "bitcoin/std",
+    "bitcoin-consensus-encoding/std",
+    # Drop `bitcoin/rand-std` at bitcoin@0.33.0 where the flags are clean.
+    "bitcoin/rand-std",
+    "miniscript?/std",
+    "secp256k1-33?/std",
+]
+rand = ["bitcoin/rand"]
 serde = ["dep:serde", "bitcoin/serde", "bitcoin-consensus-encoding/serde"]
 base64 = ["bitcoin/base64"]
 silent-payments = []
