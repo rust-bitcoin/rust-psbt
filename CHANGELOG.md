@@ -2,22 +2,38 @@
 
 ## [Unreleased]
 
-- Breaking: Bound binary serde request for `DleqProof` to exactly 64 bytes,
+## [0.5.0] - 2026-12-15
+
+- **BREAKING**: Bound binary serde request for `DleqProof` to exactly 64 bytes,
   avoiding over-allocation from untrusted input. Changes the non-human-readable
   serde wire representation, so data serialized with earlier versions does not
   round-trip.
-- Breaking: `Finalizer` now fails with `FinalizeError::SignatureSighashType`
+- **BREAKING**: `Finalizer` now fails with `FinalizeError::SignatureSighashType`
   when a signature embedded in an input's finalized scriptSig or witness
   carries a sighash type that does not match the input's `PSBT_IN_SIGHASH_TYPE`
   or, with no declared type, the sighash types that commit to all outputs
   (`SIGHASH_ALL` for ECDSA, `SIGHASH_DEFAULT` or `SIGHASH_ALL` for taproot).
+- **BREAKING**: `Extractor` now authenticates witness-only UTXO amounts
+  against the final signature when using `extract_tx_with_fee_limit`
+  (gated on the `miniscript` feature). An attacker who strips
+  `non_witness_utxo` and lowers `witness_utxo.value` can no longer
+  bypass the fee cap; the signature commits to the real amount, so the
+  forgery fails with `FundingUtxoError::AmountMismatch`. Inputs whose
+  scripts contain no signature checks (e.g. `OP_TRUE`) are rejected with
+  `FundingUtxoError::NoVerifiableSignature`. For callers who trust their witness
+  amounts, `extract_tx_with_fee_limit_unchecked` is always available. Rename
+  `ResolvedPsbt::fee` to `fee_unchecked` to make explicit that it trusts the
+  witness UTXO amounts without cryptographic verification.
+- **BREAKING**: Remove unused types `SigningKeys` and `SigningErrors`.
+- **BREAKING**: Un-expose `OutputType` from the package's API.
+- **BREAKING**: `Signer::new` and `Updater::signer` now return a
+  `Result`: they reject PSBTs with outputs missing the script pubkey
+  (`SignError::MissingOutputScript`).
 - Fix fee-inflation gap by requiring P2TR inputs to still supply a full
   `non_witness_utxo`.
 - Fail `combine` when output's `sp_v0_info` fields differ.
 - Reject PSBT_GLOBAL_XPUB whose depth differs from the child's depth specified
   in the key source derivation's path. Targets PSBTv2 as well as PSBTv0.
-- Breaking: Remove unused types `SigningKeys` and `SigningErrors`.
-- Breaking: Un-expose `OutputType` from the package's API.
 - Security: `Signer` now verifies that a private key returned by `GetKey`
   actually derives to the public key of the
   `bip32_derivations`/`tap_key_origins` entry it was resolved for. Mismatched
@@ -32,25 +48,12 @@
   first output with a zero length script pubkey.
 - `Finalizer::new` now fails with `FinalizeError::MissingOutputScript` on the
   first output with a zero length script pubkey.
-- Breaking: `Signer::new` and `Updater::signer` now return a `Result`: they reject PSBTs with
-  outputs missing the script pubkey (`SignError::MissingOutputScript`).
 - Patched memory exhaustion attack vector in `DleqProof` serde deserializer by
   limiting the allowed input size.
 - `Constructor` rejects new inputs which changes the resolved locktime of a
   PSBT which already has signatures.
 - Fix `witness_size` to account for per-item compact size prefixes, preventing
   incorrect taproot witness ranking in pathological cases.
-- Breaking: `Extractor` now authenticates witness-only UTXO amounts against the
-  final signature when using `extract_tx_with_fee_limit` (gated on the
-  `miniscript` feature). An attacker who strips `non_witness_utxo` and lowers
-  `witness_utxo.value` can no longer bypass the fee cap; the signature commits
-  to the real amount, so the forgery fails with
-  `FundingUtxoError::AmountMismatch`. Inputs whose scripts contain no signature
-  checks (e.g. `OP_TRUE`) are rejected with
-  `FundingUtxoError::NoVerifiableSignature`. For callers who trust their
-  witness amounts, `extract_tx_with_fee_limit_unchecked` is always available.
-  Rename `ResolvedPsbt::fee` to `fee_unchecked` to make explicit that it
-  trusts the witness UTXO amounts without cryptographic verification.
 
 ## [0.4.0] - 2026-12-04
 
@@ -138,7 +141,8 @@ testing. Currently we expose the v0 API pretty much as it is in `rust-bitcoin` a
 
 Enjoy!
 
-[Unreleased]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.4.0...HEAD
+[Unreleased]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.5.0...HEAD
+[0.5.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.4.0...psbt-v2-0.5.0
 [0.4.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.3.0...psbt-v2-0.4.0
 [0.3.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.2.0...psbt-v2-0.3.0
 [0.2.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.1.1...psbt-v2-0.2.0
