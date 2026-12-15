@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use bitcoin::{opcodes, TapSighashType};
+use bitcoin::{opcodes, EcdsaSighashType, TapSighashType};
 use psbt_v2::bitcoin::absolute::LockTime;
 use psbt_v2::bitcoin::bip32::KeySource;
 use psbt_v2::bitcoin::key::{Keypair, TapTweak};
@@ -70,6 +70,23 @@ fn wpkh_input(public_key: PublicKey, vout: usize) -> Input {
     let mut input = Input::new(&OutPoint { txid: funding_tx.compute_txid(), vout: vout as u32 });
     input.witness_utxo = Some(tx_out);
     input.non_witness_utxo = Some(funding_tx);
+    input.bip32_derivations.insert(public_key, KeySource::default());
+    input
+}
+
+/// A funded P2WSH input worth 1,000 sats paying a `pk()` script for `public_key`.
+fn wsh_input(public_key: PublicKey) -> Input {
+    let witness_script =
+        Builder::new().push_key(&public_key).push_opcode(OP_CHECKSIG).into_script();
+    let tx_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2wsh(&witness_script.wscript_hash()),
+    };
+    let funding_tx = funding_tx(0, tx_out.clone());
+    let mut input = Input::new(&OutPoint { txid: funding_tx.compute_txid(), vout: 0 });
+    input.witness_utxo = Some(tx_out);
+    input.non_witness_utxo = Some(funding_tx);
+    input.witness_script = Some(witness_script);
     input.bip32_derivations.insert(public_key, KeySource::default());
     input
 }
@@ -205,8 +222,10 @@ fn finalize_taproot_script_path() {
     assert_eq!(input.final_script_witness.as_ref().unwrap().len(), 4);
 }
 
+// Unselected, unfinalized inputs pass through `finalize_inputs` unchanged and unchecked: they
+// carry no final scripts yet.
 #[test]
-fn finalize_inputs_does_not_validate_all_inputs() {
+fn finalize_inputs_passes_unselected_inputs_through_unchecked() {
     let secp = Secp256k1::new();
     let (a_keys, a_public_key) = user(1);
 
@@ -218,7 +237,7 @@ fn finalize_inputs_does_not_validate_all_inputs() {
     let finalizer = Finalizer::new(psbt.try_resolve().unwrap()).unwrap();
     let finalized = finalizer.finalize_inputs(vec![finalizer.finalizable_input(0).unwrap()], &secp);
 
-    // Selecting only input 0 leaves input 1 unfinalized: the interpreter check fails.
+    // Selecting only input 0 leaves input 1 unfinalized: it is passed through as-is.
     assert!(finalized.is_ok());
 
     assert!(finalized.as_ref().unwrap()[0].final_script_witness.is_some());
@@ -330,15 +349,280 @@ fn finalize_clears_dangling_fields_on_already_finalized_input() {
     let finalized = Finalizer::new(signed.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap();
     let witness = finalized.inputs[0].final_script_witness.clone().unwrap();
 
-    // A blind combine may merge signing material back onto the finalized input.
+    // A blind combine may merge signing material back onto the finalized input: here the
+    // declaration the key-spend signature actually used, which finalization clears.
     let mut psbt = finalized.psbt();
-    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::ALL);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::from(TapSighashType::Default));
 
     let re_finalized =
         Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap();
 
     assert_eq!(re_finalized.inputs[0].final_script_witness, Some(witness));
     assert!(re_finalized.inputs[0].sighash_type.is_none());
+}
+
+/// Signs a P2WPKH input under the given ECDSA sighash type declaration and returns it as it looks
+/// after finalization: final scripts set, signing material and declaration cleared.
+fn finalized_wpkh_input(seed: u8, ty: bitcoin::EcdsaSighashType) -> Input {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(seed);
+
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0)]);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::from(ty));
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let signed = signer.apply(sigs).unwrap().psbt();
+
+    let mut finalized = Finalizer::new(signed.try_resolve().unwrap())
+        .unwrap()
+        .finalize(&secp)
+        .expect("a declared signature must finalize")
+        .psbt();
+    let finalized_input = finalized.inputs.remove(0);
+    assert!(finalized_input.sighash_type.is_none(), "finalization clears the declaration");
+    finalized_input
+}
+
+// An input finalized elsewhere (e.g. combined into this PSBT) may declare no sighash type.
+// Finalization must not fail merely because the input declares nothing, as long as its
+// embedded signature uses the default type (SIGHASH_ALL for ECDSA).
+#[test]
+fn finalize_accepts_finalized_input_without_declared_sighash_type() {
+    let secp = Secp256k1::new();
+    let psbt = unsigned_psbt(vec![finalized_wpkh_input(1, bitcoin::EcdsaSighashType::All)]);
+
+    Finalizer::new(psbt.try_resolve().unwrap())
+        .unwrap()
+        .finalize(&secp)
+        .expect("a finalized input with a default-type signature must finalize");
+}
+
+// A taproot input finalized elsewhere may carry an explicit SIGHASH_ALL key-spend signature with
+// no PSBT_IN_SIGHASH_TYPE: like SIGHASH_DEFAULT, ALL commits to every output, so the finalizer
+// must accept it.
+#[test]
+fn finalize_accepts_pre_finalized_taproot_sighash_all() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    // Declare SIGHASH_ALL so the signer embeds it, then finalize: the declaration is cleared
+    // (BIP-174) and the final witness carries the explicit-ALL signature.
+    let mut psbt = unsigned_psbt(vec![tr_input(public_key)]);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::ALL);
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let signed = signer.apply(sigs).unwrap().psbt();
+    assert_eq!(signed.inputs[0].tap_key_sig.unwrap().sighash_type, TapSighashType::All);
+
+    let mut finalized =
+        Finalizer::new(signed.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap().psbt();
+    let input = finalized.inputs.remove(0);
+    assert!(input.sighash_type.is_none(), "finalization clears the declaration");
+
+    // The input arrives as if combined from a third party: no declaration, explicit SIGHASH_ALL
+    // in the final witness. Must finalize.
+    let psbt = unsigned_psbt(vec![input]);
+    Finalizer::new(psbt.try_resolve().unwrap())
+        .unwrap()
+        .finalize(&secp)
+        .expect("an undeclared SIGHASH_ALL key-spend signature must finalize");
+}
+
+// With no declaration, an embedded SIGHASH_NONE key-spend signature must be rejected. The pair also
+// pins that the interpreter surfaces a key-path spend as a Schnorr constraint at all, if it did
+// not, this test would finalize instead of failing.
+#[test]
+fn finalize_rejects_undeclared_pre_finalized_taproot_sighash_none() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    let mut psbt = unsigned_psbt(vec![tr_input(public_key)]);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::from(TapSighashType::None));
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let signed = signer.apply(sigs).unwrap().psbt();
+    assert_eq!(signed.inputs[0].tap_key_sig.unwrap().sighash_type, TapSighashType::None);
+
+    let mut finalized =
+        Finalizer::new(signed.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap().psbt();
+    let input = finalized.inputs.remove(0);
+    assert!(input.sighash_type.is_none(), "finalization clears the declaration");
+
+    // The input arrives as if combined from a third party: no declaration, SIGHASH_NONE in the
+    // final witness.
+    let psbt = unsigned_psbt(vec![input]);
+    let error = Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap_err();
+    match error.as_slice() {
+        [FinalizeError::SignatureSighashType(error)] => {
+            assert_eq!(error.input_index, 0);
+            assert_eq!(error.source, psbt_v2::SignatureSource::FinalScript);
+            assert_eq!(error.got, psbt_v2::PsbtSighashType::from(TapSighashType::None));
+            assert_eq!(error.declared, None);
+        }
+        other => panic!("expected a sighash type error, got {:?}", other),
+    }
+}
+
+// A previously finalized input carries a SIGHASH_NONE signature, which commits to no output. An
+// attacker substitutes the outputs, declares SIGHASH_ALL, and hands the PSBT back: the finalizer
+// must reject the signature inside the final witness instead of trusting the final scripts it is
+// handed (BIP-174).
+#[test]
+fn finalize_rejects_pre_finalized_sighash_mismatch() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0)]);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::from(EcdsaSighashType::None));
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let mut psbt = signer.apply(sigs).unwrap().psbt();
+
+    // Substitute the output, declare SIGHASH_ALL, and move the signature into the final witness.
+    psbt.outputs[0].amount = Amount::from_sat(1);
+    let (&pubkey, sig) = psbt.inputs[0].partial_sigs.iter().next().unwrap();
+    let sig = *sig;
+    psbt.inputs[0].partial_sigs.clear();
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::ALL);
+    psbt.inputs[0].final_script_witness =
+        Some(Witness::from_slice(&[sig.to_vec(), pubkey.to_bytes()]));
+
+    let error = Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap_err();
+    match error.as_slice() {
+        [FinalizeError::SignatureSighashType(error)] => {
+            assert_eq!(error.input_index, 0);
+            assert_eq!(error.source, psbt_v2::SignatureSource::FinalScript);
+            assert_eq!(error.got, psbt_v2::PsbtSighashType::from(EcdsaSighashType::None));
+            assert_eq!(error.declared, Some(psbt_v2::PsbtSighashType::ALL));
+        }
+        other => panic!("expected a sighash type error, got {:?}", other),
+    }
+}
+
+// The same attack without any declared sighash type: a signature that does not commit to every
+// output must be declared explicitly, so the finalizer rejects it either way.
+#[test]
+fn finalize_rejects_undeclared_pre_finalized_sighash_none() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0)]);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::from(EcdsaSighashType::None));
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let mut psbt = signer.apply(sigs).unwrap().psbt();
+
+    psbt.outputs[0].amount = Amount::from_sat(1);
+    let (&pubkey, sig) = psbt.inputs[0].partial_sigs.iter().next().unwrap();
+    let sig = *sig;
+    psbt.inputs[0].partial_sigs.clear();
+    psbt.inputs[0].sighash_type = None;
+    psbt.inputs[0].final_script_witness =
+        Some(Witness::from_slice(&[sig.to_vec(), pubkey.to_bytes()]));
+
+    let error = Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap_err();
+    match error.as_slice() {
+        [FinalizeError::SignatureSighashType(error)] => {
+            assert_eq!(error.input_index, 0);
+            assert_eq!(error.source, psbt_v2::SignatureSource::FinalScript);
+            assert_eq!(error.got, psbt_v2::PsbtSighashType::from(EcdsaSighashType::None));
+            assert_eq!(error.declared, None);
+        }
+        other => panic!("expected a sighash type error, got {:?}", other),
+    }
+}
+
+// A pre-finalized input whose witness signature matches the declared sighash type finalizes
+// normally: the check only rejects mismatches.
+#[test]
+fn finalize_accepts_pre_finalized_matching_sighash_type() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0)]);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::ALL);
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let mut psbt = signer.apply(sigs).unwrap().psbt();
+
+    let (&pubkey, sig) = psbt.inputs[0].partial_sigs.iter().next().unwrap();
+    let sig = *sig;
+    psbt.inputs[0].partial_sigs.clear();
+    psbt.inputs[0].final_script_witness =
+        Some(Witness::from_slice(&[sig.to_vec(), pubkey.to_bytes()]));
+
+    let finalized = Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap();
+    assert_eq!(
+        finalized.inputs[0].final_script_witness.as_ref().unwrap(),
+        &Witness::from_slice(&[sig.to_vec(), pubkey.to_bytes()])
+    );
+    assert!(finalized.inputs[0].sighash_type.is_none());
+}
+
+// `finalize_inputs` validates already-finalized inputs as well: the substituted-output attack
+// cannot slip through the per-input entry point by leaving the malicious input unselected.
+#[test]
+fn finalize_inputs_rejects_pre_finalized_sighash_mismatch() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+    let (second_keys, second_public_key) = user(2);
+
+    let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0), wpkh_input(second_public_key, 1)]);
+    // Both inputs sign SIGHASH_NONE so the substituted output stays valid for input 1.
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::from(EcdsaSighashType::None));
+    psbt.inputs[1].sighash_type = Some(psbt_v2::PsbtSighashType::from(EcdsaSighashType::None));
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let signer = signer.apply(sigs).unwrap();
+    let sigs = signer.signing_set_unchecked([1]).unwrap().sign(&second_keys, &secp).unwrap();
+    let mut psbt = signer.apply(sigs).unwrap().psbt();
+
+    // Substitute the output, declare SIGHASH_ALL, and move the signature into the final witness.
+    psbt.outputs[0].amount = Amount::from_sat(1);
+    let (&pubkey, sig) = psbt.inputs[0].partial_sigs.iter().next().unwrap();
+    let sig = *sig;
+    psbt.inputs[0].partial_sigs.clear();
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::ALL);
+    psbt.inputs[0].final_script_witness =
+        Some(Witness::from_slice(&[sig.to_vec(), pubkey.to_bytes()]));
+
+    let finalizer = Finalizer::new(psbt.try_resolve().unwrap()).unwrap();
+    let error = finalizer
+        .finalize_inputs(vec![finalizer.finalizable_input(1).unwrap()], &secp)
+        .unwrap_err();
+    match error.as_slice() {
+        [FinalizeError::SignatureSighashType(error)] => assert_eq!(error.input_index, 0),
+        other => panic!("expected a sighash type error, got {:?}", other),
+    }
+}
+
+// A P2WSH witness ends with the witness script itself, which the interpreter strips before
+// executing the rest of the stack. The sighash check must therefore catch the signature
+// reported during script execution, not just signatures visible as raw witness items.
+#[test]
+fn finalize_rejects_pre_finalized_wsh_sighash_mismatch() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    let mut psbt = unsigned_psbt(vec![wsh_input(public_key)]);
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::from(EcdsaSighashType::None));
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+    let sigs = signer.signing_set_unchecked([0]).unwrap().sign(&keys, &secp).unwrap();
+    let mut psbt = signer.apply(sigs).unwrap().psbt();
+
+    psbt.outputs[0].amount = Amount::from_sat(1);
+    let (_, sig) = psbt.inputs[0].partial_sigs.iter().next().unwrap();
+    let sig = *sig;
+    let witness_script = psbt.inputs[0].witness_script.clone().unwrap();
+    psbt.inputs[0].partial_sigs.clear();
+    psbt.inputs[0].sighash_type = Some(psbt_v2::PsbtSighashType::ALL);
+    // A P2WSH witness carries the witness script as its last item; a `pk()` script takes only
+    // the signature as its argument, the key is inside the script.
+    psbt.inputs[0].final_script_witness =
+        Some(Witness::from_slice(&[sig.to_vec(), witness_script.to_bytes()]));
+
+    let error = Finalizer::new(psbt.try_resolve().unwrap()).unwrap().finalize(&secp).unwrap_err();
+    assert!(matches!(error.as_slice(), [FinalizeError::SignatureSighashType(_)]));
 }
 
 // Constructor rejects SIGHASH_SINGLE on an input with no matching output at the same index.

@@ -14,15 +14,17 @@ use bitcoin::hashes::hash160;
 use bitcoin::secp256k1::{Secp256k1, Verification};
 use bitcoin::sighash::Prevouts;
 use bitcoin::taproot::LeafVersion;
-use bitcoin::{ScriptBuf, Sequence, Transaction, TxOut, Txid, Witness, XOnlyPublicKey};
+use bitcoin::{
+    ScriptBuf, Sequence, TapSighashType, Transaction, TxOut, Txid, Witness, XOnlyPublicKey,
+};
 use miniscript::{interpreter, Interpreter, Miniscript, SigType, Tap, ToPublicKey};
 
 use super::satisfy::InputSatisfier;
-use crate::error::{write_err, FundingUtxoError};
+use crate::error::{write_err, FundingUtxoError, SignatureSource};
 use crate::map::input::{FinalScripts, Input};
 use crate::psbt::{OutputType, Psbt, ResolvedPsbt};
 use crate::roles::{ExtractError, Extractor};
-use crate::{IndexOutOfBoundsError, SignatureSighashTypeError};
+use crate::{IndexOutOfBoundsError, PsbtSighashType, SignatureSighashTypeError};
 
 /// Implements the BIP-370 Finalized role.
 ///
@@ -100,8 +102,11 @@ impl Finalizer {
     ///
     /// Use [`Finalizer::finalize_inputs`] to set malleability per input.
     ///
-    /// The whole PSBT is always validated with the interpreter check. On interpreter-check
-    /// failure the returned vec holds the single interpreter error.
+    /// Every input is validated as it is finalized: final scripts must interpret, and every
+    /// signature they contain must match the sighash type the input declared on arrival, including
+    /// inputs that arrived finalized. When the input declares nothing, its signatures must commit
+    /// to every output: [`PsbtSighashType::ALL`] for ECDSA, [`TapSighashType::Default`] or
+    /// [`PsbtSighashType::ALL`] for taproot.
     ///
     /// Use [`FinalizedPsbt::psbt`] to extract the finalized [`Psbt`] for serialization, or
     /// [`FinalizedPsbt::extractor`] to transition to the [`Extractor`](crate::Extractor) role.
@@ -119,17 +124,11 @@ impl Finalizer {
                 .collect(),
             secp,
         )
-        .and_then(|inputs| {
+        .map(|inputs| {
             let lock_time = self.0.lock_time();
             let mut psbt = self.0.into_psbt();
             psbt.inputs = inputs;
-            let finalized = ResolvedPsbt::from_parts(psbt, lock_time);
-
-            if let Err(err) = Self::interpreter_check(&finalized, secp) {
-                Err(vec![err])
-            } else {
-                Ok(FinalizedPsbt(finalized))
-            }
+            FinalizedPsbt(ResolvedPsbt::from_parts(psbt, lock_time))
         })
     }
 
@@ -139,8 +138,13 @@ impl Finalizer {
     /// their final scripts but have dangling signing material cleared. If the same index appears
     /// twice the last entry wins.
     ///
-    /// Newly finalized inputs are validated with the interpreter check; inputs that are passed
-    /// through or merely cleared are not.
+    /// Every input that reaches the transaction is validated with the interpreter check, including
+    /// already-finalized ones: its final scripts must interpret, and every signature they contain
+    /// must match the sighash type the input declared on arrival, or, with no declared type, a
+    /// sighash type that commits to all outputs (SIGHASH_ALL for ECDSA, SIGHASH_DEFAULT or
+    /// SIGHASH_ALL for taproot). Combine only merges PSBTs describing the same transaction, so a
+    /// declaration present on a finalized input binds the signatures embedded in its final scripts.
+    /// Only unfinalized inputs are not checked, as they carry no final scripts.
     ///
     /// The PSBT may not be fully finalized after this call.
     ///
@@ -167,35 +171,43 @@ impl Finalizer {
         let mut inputs = vec![];
         let mut errors: Vec<FinalizeError> = vec![];
         for (input_index, input) in self.0.inputs.iter().enumerate() {
-            let malleable = match (input.is_finalized(), selected.get(&input_index)) {
-                (false, Some(&malleable)) => malleable,
-                // Already-finalized inputs keep their final scripts but have any dangling
-                // signing material cleared (BIP-174 Input Finalizer).
-                (true, _) => {
-                    inputs.push(input.clear_signing_material());
-                    continue;
+            let (finalized, declared) = match (input.is_finalized(), selected.get(&input_index)) {
+                (false, Some(&malleable)) => {
+                    match self.finalize_input(FinalizableInput {
+                        finalizer: self,
+                        input_index,
+                        malleable,
+                    }) {
+                        Ok(finalized) => (finalized, input.sighash_type),
+                        Err(error) => {
+                            errors.push(error);
+                            continue;
+                        }
+                    }
                 }
+                // Already-finalized inputs keep their final scripts but have any dangling
+                // signing material cleared (BIP-174 Input Finalizer). To make that information
+                // survive, it's recommended to only incorporate these external inputs through
+                // combine operations, as local fields are not overwritten by that operation.
+                (true, _) => (input.clear_signing_material(), input.sighash_type),
                 // Unselected inputs that are not yet finalized pass through unchanged.
                 (false, None) => {
                     inputs.push(input.clone());
                     continue;
                 }
             };
-            match self.finalize_input(FinalizableInput { finalizer: self, input_index, malleable })
-            {
-                Ok(input) => {
-                    if let Err(error) = Self::interpreter_check_input(
-                        &unsigned_tx,
-                        utxos,
-                        input_index,
-                        &input,
-                        secp,
-                    ) {
-                        errors.push(error);
-                    } else {
-                        inputs.push(input);
-                    }
-                }
+
+            // The input now carries final scripts: they must interpret, and every signature
+            // they contain must match the captured declaration, if any.
+            match Self::interpreter_check_input(
+                &unsigned_tx,
+                utxos,
+                input_index,
+                &finalized,
+                declared,
+                secp,
+            ) {
+                Ok(()) => inputs.push(finalized),
                 Err(error) => errors.push(error),
             }
         }
@@ -207,34 +219,19 @@ impl Finalizer {
         Err(errors)
     }
 
-    /// Interprets all PSBT inputs and checks whether the script is correctly interpreted according
-    /// to the context.
-    ///
-    /// The psbt must have included final script sig and final witness. In other words, this checks
-    /// whether the finalized psbt interprets correctly.
-    pub(crate) fn interpreter_check<C: Verification>(
-        psbt: &ResolvedPsbt,
-        secp: &Secp256k1<C>,
-    ) -> Result<(), FinalizeError> {
-        let unsigned_tx = psbt.unsigned_tx();
-        let utxos: Vec<&TxOut> = psbt
-            .iter_funding_utxos()
-            .map(|res| res.expect("finalized PSBT has funding utxos"))
-            .collect();
-        let utxos = &Prevouts::All(&utxos);
-        for (index, input) in psbt.inputs.iter().enumerate() {
-            Self::interpreter_check_input(&unsigned_tx, utxos, index, input, secp)?;
-        }
-        Ok(())
-    }
-
     /// Interprets a single input and checks whether the script is correctly interpreted according
     /// to the context.
+    ///
+    /// `declared` is the sighash type the input declared on arrival: every signature found in
+    /// the final scripts must match it. `None` means the input declares nothing and its
+    /// signatures must commit to every output: SIGHASH_ALL for ECDSA, SIGHASH_DEFAULT or
+    /// SIGHASH_ALL for taproot.
     fn interpreter_check_input<C: Verification>(
         unsigned_tx: &Transaction,
         utxos: &Prevouts<'_, &TxOut>,
         index: usize,
         input: &Input,
+        declared: Option<PsbtSighashType>,
         secp: &Secp256k1<C>,
     ) -> Result<(), FinalizeError> {
         let spk = &input.funding_utxo().expect("have funding utxo").script_pubkey;
@@ -255,9 +252,45 @@ impl Finalizer {
         let interpreter = Interpreter::from_txdata(spk, script_sig, witness, csv, cltv)
             .map_err(|error| FinalizeError::InterpreterConstructor { input_index: index, error })?;
 
-        let iter = interpreter.iter(secp, unsigned_tx, index, utxos);
-        if let Some(error) = iter.filter_map(Result::err).next() {
-            return Err(FinalizeError::InterpreterSatisfaction { input_index: index, error });
+        for satisfied in interpreter.iter(secp, unsigned_tx, index, utxos) {
+            match satisfied {
+                Err(error) =>
+                    return Err(FinalizeError::InterpreterSatisfaction {
+                        input_index: index,
+                        error,
+                    }),
+                Ok(interpreter::SatisfiedConstraint::PublicKey { key_sig })
+                | Ok(interpreter::SatisfiedConstraint::PublicKeyHash { key_sig, .. }) => {
+                    let (got, required) = match (key_sig, declared) {
+                        (interpreter::KeySigPair::Ecdsa(_, sig), Some(sighash_type)) =>
+                            (PsbtSighashType::from(sig.sighash_type), sighash_type),
+                        (interpreter::KeySigPair::Ecdsa(_, sig), None) =>
+                            (PsbtSighashType::from(sig.sighash_type), PsbtSighashType::ALL),
+                        (interpreter::KeySigPair::Schnorr(_, sig), Some(sighash_type)) =>
+                            (PsbtSighashType::from(sig.sighash_type), sighash_type),
+                        (interpreter::KeySigPair::Schnorr(_, sig), None) => {
+                            let got = PsbtSighashType::from(sig.sighash_type);
+                            let required = if got == PsbtSighashType::ALL {
+                                got
+                            } else {
+                                PsbtSighashType::from(TapSighashType::Default)
+                            };
+                            (got, required)
+                        }
+                    };
+                    if got != required {
+                        return Err(FinalizeError::SignatureSighashType(
+                            SignatureSighashTypeError {
+                                input_index: index,
+                                source: SignatureSource::FinalScript,
+                                got,
+                                declared,
+                            },
+                        ));
+                    }
+                }
+                Ok(_) => {}
+            }
         }
         Ok(())
     }

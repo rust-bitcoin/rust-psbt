@@ -6,6 +6,11 @@
   avoiding over-allocation from untrusted input. Changes the non-human-readable
   serde wire representation, so data serialized with earlier versions does not
   round-trip.
+- Breaking: `Finalizer` now fails with `FinalizeError::SignatureSighashType`
+  when a signature embedded in an input's finalized scriptSig or witness
+  carries a sighash type that does not match the input's `PSBT_IN_SIGHASH_TYPE`
+  or, with no declared type, the sighash types that commit to all outputs
+  (`SIGHASH_ALL` for ECDSA, `SIGHASH_DEFAULT` or `SIGHASH_ALL` for taproot).
 - Fix fee-inflation gap by requiring P2TR inputs to still supply a full
   `non_witness_utxo`.
 - Fail `combine` when output's `sp_v0_info` fields differ.
