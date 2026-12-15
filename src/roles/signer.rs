@@ -337,9 +337,9 @@ impl Signer {
                         .to_keypair();
 
                     let (msg, sighash_type) = self.taproot_sighash(cache, input, None)?;
-                    #[cfg(feature = "rand")]
+                    #[cfg(all(feature = "rand", feature = "std"))]
                     let signature = secp.sign_schnorr(&msg, &key_pair);
-                    #[cfg(not(feature = "rand"))]
+                    #[cfg(not(all(feature = "rand", feature = "std")))]
                     let signature = secp.sign_schnorr_no_aux_rand(&msg, &key_pair);
 
                     let sig = taproot::Signature { signature, sighash_type };
@@ -362,9 +362,9 @@ impl Signer {
                     for lh in leaf_hashes {
                         let (msg, sighash_type) = self.taproot_sighash(cache, input, Some(lh))?;
 
-                        #[cfg(feature = "rand")]
+                        #[cfg(all(feature = "rand", feature = "std"))]
                         let signature = secp.sign_schnorr(&msg, &key_pair);
-                        #[cfg(not(feature = "rand"))]
+                        #[cfg(not(all(feature = "rand", feature = "std")))]
                         let signature = secp.sign_schnorr_no_aux_rand(&msg, &key_pair);
 
                         let sig = taproot::Signature { signature, sighash_type };
