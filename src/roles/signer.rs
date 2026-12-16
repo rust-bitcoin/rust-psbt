@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use bitcoin::bip32::{self, KeySource, Xpriv};
 use bitcoin::key::{Keypair, TapTweak};
-use bitcoin::secp256k1::{Message, Secp256k1, Signing};
+use bitcoin::secp256k1::{schnorr, Message, Secp256k1, Signing};
 use bitcoin::sighash::{EcdsaSighashType, Prevouts, SighashCache};
 use bitcoin::{
     ecdsa, taproot, PrivateKey, PublicKey, ScriptBuf, TapLeafHash, TapSighashType, Transaction,
@@ -208,13 +208,14 @@ impl Signer {
         grind: Grind,
         keys: &K,
         secp: &Secp256k1<C>,
+        sign_schnorr: &mut impl FnMut(&Message, &Keypair) -> Result<schnorr::Signature, SignError>,
     ) -> Result<InputSigs, SignError>
     where
         C: Signing,
         K: GetKey,
     {
         match input.output_type {
-            OutputType::Tr => self.taproot_signatures(cache, input, keys, secp),
+            OutputType::Tr => self.taproot_signatures(cache, input, keys, secp, sign_schnorr),
             _ => self.ecdsa_signatures(cache, input, grind, keys, secp),
         }
     }
@@ -303,6 +304,7 @@ impl Signer {
         input: &SignableInput<'_>,
         keys: &K,
         secp: &Secp256k1<C>,
+        sign_schnorr: &mut impl FnMut(&Message, &Keypair) -> Result<schnorr::Signature, SignError>,
     ) -> Result<InputSigs, SignError>
     where
         C: Signing,
@@ -337,10 +339,7 @@ impl Signer {
                         .to_keypair();
 
                     let (msg, sighash_type) = self.taproot_sighash(cache, input, None)?;
-                    #[cfg(all(feature = "rand", feature = "std"))]
-                    let signature = secp.sign_schnorr(&msg, &key_pair);
-                    #[cfg(not(all(feature = "rand", feature = "std")))]
-                    let signature = secp.sign_schnorr_no_aux_rand(&msg, &key_pair);
+                    let signature = sign_schnorr(&msg, &key_pair)?;
 
                     let sig = taproot::Signature { signature, sighash_type };
 
@@ -362,10 +361,7 @@ impl Signer {
                     for lh in leaf_hashes {
                         let (msg, sighash_type) = self.taproot_sighash(cache, input, Some(lh))?;
 
-                        #[cfg(all(feature = "rand", feature = "std"))]
-                        let signature = secp.sign_schnorr(&msg, &key_pair);
-                        #[cfg(not(all(feature = "rand", feature = "std")))]
-                        let signature = secp.sign_schnorr_no_aux_rand(&msg, &key_pair);
+                        let signature = sign_schnorr(&msg, &key_pair)?;
 
                         let sig = taproot::Signature { signature, sighash_type };
                         signatures.push((TapKeyMaterial::ScriptPath((xonly, lh)), sig));
@@ -431,8 +427,9 @@ pub enum Grind {
 /// A set of validated inputs ready to sign, with grind tweaks.
 ///
 /// Created by [`Signer::signing_set`] or [`Signer::signing_set_unchecked`],
-/// tied to the signer that created it. Call [`sign`](Self::sign) to produce
-/// signatures, then [`Signer::apply`] to write them.
+/// tied to the signer that created it. Call [`sign`](Self::sign) or, with the
+/// `rand` feature, `sign_with_rng` to produce signatures, then [`Signer::apply`]
+/// to write them.
 #[derive(Debug, Clone)]
 pub struct SigningSet<'a> {
     signer: &'a Signer,
@@ -454,12 +451,67 @@ impl<'a> SigningSet<'a> {
         C: Signing,
         K: GetKey,
     {
+        self.sign_internal(keys, secp, |msg, key_pair| {
+            #[cfg(all(feature = "rand", feature = "std"))]
+            let signature = secp.sign_schnorr(msg, key_pair);
+            #[cfg(not(all(feature = "rand", feature = "std")))]
+            let signature = secp.sign_schnorr_no_aux_rand(msg, key_pair);
+            Ok(signature)
+        })
+    }
+
+    /// Signs like [`Self::sign`], using 32 fresh bytes from `rng` for each new Schnorr signature.
+    ///
+    /// ECDSA signatures and existing Taproot signatures consume no randomness.
+    /// Available with the `rand` feature, including in `no_std` builds.
+    /// [`Self::sign`] uses an internal RNG only when both `rand` and `std` are enabled.
+    ///
+    /// # Errors
+    ///
+    /// In addition to the errors from [`Self::sign`], returns [`SignError::RandomnessUnavailable`]
+    /// if `rng` fails. No signatures are returned on failure.
+    #[cfg(feature = "rand")]
+    pub fn sign_with_rng<C, K, R>(
+        &self,
+        keys: &K,
+        secp: &Secp256k1<C>,
+        rng: &mut R,
+    ) -> Result<Vec<InputSigs>, SignError>
+    where
+        C: Signing,
+        K: GetKey,
+        R: bitcoin::secp256k1::rand::RngCore + bitcoin::secp256k1::rand::CryptoRng + ?Sized,
+    {
+        self.sign_internal(keys, secp, |msg, key_pair| {
+            let mut aux = [0u8; 32];
+            rng.try_fill_bytes(&mut aux).map_err(|_| SignError::RandomnessUnavailable)?;
+            Ok(secp.sign_schnorr_with_aux_rand(msg, key_pair, &aux))
+        })
+    }
+
+    fn sign_internal<C, K>(
+        &self,
+        keys: &K,
+        secp: &Secp256k1<C>,
+        mut sign_schnorr: impl FnMut(&Message, &Keypair) -> Result<schnorr::Signature, SignError>,
+    ) -> Result<Vec<InputSigs>, SignError>
+    where
+        C: Signing,
+        K: GetKey,
+    {
         let mut cache = SighashCache::new(self.signer.psbt.unsigned_tx());
         let mut results = Vec::with_capacity(self.inputs.len());
         let mut missing = Vec::new();
 
         for input in &self.inputs {
-            let sig = self.signer.sign_one(&mut cache, input, self.grind, keys, secp)?;
+            let sig = self.signer.sign_one(
+                &mut cache,
+                input,
+                self.grind,
+                keys,
+                secp,
+                &mut sign_schnorr,
+            )?;
             if sig.is_empty() {
                 missing.push(input.index);
             }
@@ -607,10 +659,10 @@ pub enum TypedSigs {
     Taproot(Vec<(TapKeyMaterial, taproot::Signature)>),
 }
 
-/// Signatures for one input, produced by [`SigningSet::sign`] and written into the
-/// [`Psbt`] by [`Signer::apply`].
+/// Signatures for one input, produced by [`SigningSet::sign`] or, with the `rand`
+/// feature, `SigningSet::sign_with_rng`. [`Signer::apply`] writes them into the [`Psbt`].
 ///
-/// Always contains at least one signature, [`sign`](SigningSet::sign) returns
+/// Always contains at least one signature. Both signing methods return
 /// [`NotSigned`](SignError::NotSigned) if any input in the set produces none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputSigs {

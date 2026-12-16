@@ -142,6 +142,11 @@ pub enum SignError {
     KeyNotFound,
     /// Attempt to sign an input with the wrong signing algorithm.
     WrongSigningAlgorithm,
+    /// The supplied RNG failed to generate Schnorr auxiliary randomness.
+    ///
+    /// The underlying RNG error is discarded to keep this error type independent
+    /// of the `rand` feature.
+    RandomnessUnavailable,
     /// Signing request currently unsupported.
     Unsupported,
     /// Witness input will produce a non-witness signature.
@@ -194,6 +199,7 @@ impl fmt::Display for SignError {
             Self::KeyNotFound => write!(f, "unable to find key"),
             Self::WrongSigningAlgorithm =>
                 write!(f, "attempt to sign an input with the wrong signing algorithm"),
+            Self::RandomnessUnavailable => write!(f, "Schnorr auxiliary randomness unavailable"),
             Self::Unsupported => write!(f, "signing request currently unsupported"),
             Self::NonWitnessSig => write!(f, "witness input will produce a non-witness signature"),
             Self::NonWitnessUtxoTxidMismatch =>
@@ -237,6 +243,7 @@ impl std::error::Error for SignError {
             | Self::UnknownOutputType
             | Self::KeyNotFound
             | Self::WrongSigningAlgorithm
+            | Self::RandomnessUnavailable
             | Self::Unsupported
             | Self::NonWitnessSig
             | Self::NonWitnessUtxoTxidMismatch

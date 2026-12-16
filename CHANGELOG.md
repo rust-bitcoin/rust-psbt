@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add `SigningSet::sign_with_rng` for caller-provided Schnorr auxiliary randomness
+  with the `rand` feature, including in `no_std` builds.
+
 ## [0.5.0] - 2026-12-15
 
 - **BREAKING**: Bound binary serde request for `DleqProof` to exactly 64 bytes,
