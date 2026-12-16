@@ -4,8 +4,8 @@
 //! [`Signer::signing_set`] and the extractor fee limit.
 //!
 //! The fee-burn check ensures that either:
-//! 1. A P2TR input with non-ANYONECANPAY sighash protects the transaction
-//!    (BIP-341 commits to all input amounts), or
+//! 1. Every input in the signing set is P2TR with a non-ANYONECANPAY sighash
+//!    (each BIP-341 signature then commits to all input amounts), or
 //! 2. Every input carries a structurally valid [`non_witness_utxo`] so each
 //!    value can be cryptographically verified independently.
 
@@ -21,6 +21,7 @@ use psbt_v2::bitcoin::absolute::LockTime;
 use psbt_v2::bitcoin::bip32::KeySource;
 use psbt_v2::bitcoin::hashes::{sha256d, Hash};
 use psbt_v2::bitcoin::secp256k1::Secp256k1;
+use psbt_v2::bitcoin::sighash::TapSighashType;
 #[cfg(feature = "miniscript")]
 use psbt_v2::bitcoin::taproot::{LeafVersion, TaprootBuilder};
 use psbt_v2::bitcoin::transaction::Version;
@@ -33,8 +34,8 @@ use psbt_v2::bitcoin::{
 #[cfg(feature = "miniscript")]
 use psbt_v2::Finalizer;
 use psbt_v2::{
-    Creator, ExtractError, Extractor, FeeError, FundingUtxoError, Input, Output, Psbt, SignError,
-    Signer,
+    Creator, ExtractError, Extractor, FeeError, FundingUtxoError, Input, Output, Psbt,
+    PsbtSighashType, SignError, Signer,
 };
 
 fn user(seed: u8) -> (BTreeMap<PublicKey, PrivateKey>, PublicKey) {
@@ -73,6 +74,26 @@ fn wpkh_input(public_key: PublicKey, vout: usize, funding: Funding) -> Input {
     input
 }
 
+/// A P2TR key-path input worth 1,000 sats whose internal key is `public_key`'s,
+/// recorded in `tap_key_origins`.
+fn tr_input(public_key: PublicKey, vout: usize, funding: Funding) -> Input {
+    let secp = Secp256k1::verification_only();
+    let xonly = public_key.inner.x_only_public_key().0;
+    let tx_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2tr(&secp, xonly, None),
+    };
+    let funding_tx = funding_tx(vout, tx_out.clone());
+    let mut input = Input::new(&OutPoint { txid: funding_tx.compute_txid(), vout: vout as u32 });
+    input.witness_utxo = Some(tx_out);
+    if matches!(funding, Funding::Full) {
+        input.non_witness_utxo = Some(funding_tx);
+    }
+    input.tap_internal_key = Some(xonly);
+    input.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
+    input
+}
+
 fn unsigned_psbt(inputs: Vec<Input>) -> Psbt {
     let mut constructor = Creator::new().constructor_modifiable();
     for input in inputs {
@@ -105,11 +126,14 @@ fn all_inputs_full_utxo_accepted() {
     assert!(signer.signing_set([0]).is_ok());
 }
 
-/// An authenticated P2TR input (carrying its own `non_witness_utxo`) with a
-/// non-ANYONECANPAY sighash protects the transaction, so witness-only non-P2TR
-/// inputs are accepted.
+/// A P2TR input covers only all-Taproot signing sets: its signature may be
+/// omitted from the final transaction via an alternative spending path, so it
+/// cannot cover ECDSA inputs. With two witness-only ECDSA inputs the harvest
+/// works -- each of two requests understates one input while the other's
+/// signature stays valid -- so any set containing a witness-only ECDSA input
+/// is rejected; only the all-Taproot subset signs, authenticated or not.
 #[test]
-fn p2tr_non_acp_protects_witness_only_inputs() {
+fn authenticated_p2tr_covers_only_itself() {
     let (_, public_key) = user(1);
     let xonly = public_key.inner.x_only_public_key().0;
     let secp_verify = Secp256k1::verification_only();
@@ -124,18 +148,96 @@ fn p2tr_non_acp_protects_witness_only_inputs() {
     tr.tap_internal_key = Some(xonly);
     tr.tap_key_origins.insert(xonly, (vec![], KeySource::default()));
 
-    let wpkh = wpkh_input(public_key, 0, Funding::WitnessOnly);
-    let psbt = unsigned_psbt(vec![wpkh, tr]);
+    let psbt = unsigned_psbt(vec![
+        wpkh_input(public_key, 0, Funding::WitnessOnly),
+        tr,
+        wpkh_input(public_key, 1, Funding::WitnessOnly),
+    ]);
     let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
-    // Signing just the P2TR input -- it uses DEFAULT (non-ACP) and carries its own
-    // non-witness UTXO, so it protects the witness-only P2WPKH input.
+    // The all-Taproot subset passes: its only signature commits to all amounts.
     assert!(signer.signing_set([1]).is_ok());
+    assert_eq!(
+        signer.signing_set([0, 1]).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
+    );
+    assert_eq!(
+        signer.signing_set([0, 1, 2]).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
+    );
 }
 
-/// A witness-only P2TR input has an unauthenticated amount and therefore cannot
-/// protect other witness-only inputs. Rejects with [`MissingNonWitnessUtxo`].
+/// The authenticated P2TR input is genuine and shared. The victim controls only
+/// a CHECKSIG leaf, while the coordinator holds the internal key and can spend
+/// around the victim's taproot signature. The victim must therefore sign the
+/// forged witness-only P2WPKH inputs itself. Each forged request is rejected by
+/// the strict path.
 #[test]
-fn witness_only_p2tr_does_not_protect_witness_only_inputs() {
+fn authenticated_p2tr_does_not_cover_forged_witness_only_inputs() {
+    use psbt_v2::bitcoin::opcodes::all::OP_CHECKSIG;
+    use psbt_v2::bitcoin::taproot::{LeafVersion, TaprootBuilder};
+
+    let secp = Secp256k1::new();
+    let (_, public_key) = user(1);
+    let (_, attacker_public_key) = user(2);
+    let victim_xonly = public_key.inner.x_only_public_key().0;
+    let attacker_xonly = attacker_public_key.inner.x_only_public_key().0;
+
+    // Genuine shared P2TR UTXO: the victim can spend its leaf, but the
+    // coordinator can independently spend via the internal key.
+    let leaf = Builder::new().push_x_only_key(&victim_xonly).push_opcode(OP_CHECKSIG).into_script();
+    let leaf_hash = leaf.tapscript_leaf_hash();
+    let spend_info = TaprootBuilder::new()
+        .add_leaf(0, leaf.clone())
+        .unwrap()
+        .finalize(&secp, attacker_xonly)
+        .unwrap();
+    let tr_out = TxOut {
+        value: Amount::from_sat(1_000),
+        script_pubkey: ScriptBuf::new_p2tr_tweaked(spend_info.output_key()),
+    };
+    let tr_funding = funding_tx(0, tr_out.clone());
+    let mut tr = Input::new(&OutPoint { txid: tr_funding.compute_txid(), vout: 0 });
+    tr.witness_utxo = Some(tr_out);
+    tr.non_witness_utxo = Some(tr_funding);
+    tr.tap_internal_key = Some(attacker_xonly);
+    tr.tap_merkle_root = spend_info.merkle_root();
+    tr.tap_key_origins.insert(victim_xonly, (vec![leaf_hash], KeySource::default()));
+    let control_block = spend_info.control_block(&(leaf.clone(), LeafVersion::TapScript)).unwrap();
+    tr.tap_scripts.insert(control_block, (leaf, LeafVersion::TapScript));
+
+    let honest = unsigned_psbt(vec![
+        wpkh_input(public_key, 0, Funding::Full),
+        wpkh_input(public_key, 1, Funding::Full),
+        tr,
+    ]);
+
+    // Control: with every funding transaction supplied, strict signing succeeds.
+    let signer = Signer::new(honest.clone().try_resolve().unwrap()).unwrap();
+    assert!(signer.signing_all().is_ok());
+
+    // Each forged request understates one P2WPKH input as zero and omits only
+    // its `non_witness_utxo`, keeping the unsigned transaction unchanged.
+    for target in 0..2 {
+        let mut request = honest.clone();
+        let hidden = &mut request.inputs[1 - target];
+        hidden.non_witness_utxo = None;
+        hidden.witness_utxo.as_mut().unwrap().value = Amount::ZERO;
+
+        let signer = Signer::new(request.try_resolve().unwrap()).unwrap();
+        assert_eq!(
+            signer.signing_all().unwrap_err(),
+            SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo),
+            "forged request {target} must not pass the strict path",
+        );
+    }
+}
+
+/// A witness-only P2TR input passes the strict path on its own: every
+/// signature the set can release is Taproot with a non-ANYONECANPAY sighash,
+/// so each one commits to all input amounts regardless of authentication. A
+/// set that also contains a witness-only ECDSA input is still rejected.
+#[test]
+fn witness_only_p2tr_signs_on_strict_path() {
     let (_, public_key) = user(1);
     let xonly = public_key.inner.x_only_public_key().0;
     let secp_verify = Secp256k1::verification_only();
@@ -152,10 +254,49 @@ fn witness_only_p2tr_does_not_protect_witness_only_inputs() {
     let wpkh = wpkh_input(public_key, 0, Funding::WitnessOnly);
     let psbt = unsigned_psbt(vec![wpkh, tr]);
     let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
-    // Signing just the (witness-only) P2TR input: it cannot protect the witness-only
-    // P2WPKH input, so the whole PSBT is rejected for a missing non-witness UTXO.
+    // The witness-only P2TR input alone is protected: its signature commits to
+    // all input amounts.
+    assert!(signer.signing_set([1]).is_ok());
+    // Mixed with a witness-only ECDSA input the set is rejected: the ECDSA
+    // signature commits to its own amount only.
     assert_eq!(
-        signer.signing_set([1]).unwrap_err(),
+        signer.signing_set([0, 1]).unwrap_err(),
+        SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
+    );
+}
+
+/// An all-Taproot signing set passes the strict path even when every member is
+/// witness-only: each releasable signature commits to all input amounts, so a
+/// forged witness-only claim invalidates every signature of the set.
+#[test]
+fn all_taproot_set_with_witness_only_members_signs() {
+    let secp = Secp256k1::new();
+    let (keys, public_key) = user(1);
+
+    let psbt = unsigned_psbt(vec![
+        tr_input(public_key, 0, Funding::WitnessOnly),
+        tr_input(public_key, 1, Funding::WitnessOnly),
+    ]);
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+
+    let sigs = signer.signing_set([0, 1]).unwrap().sign(&keys, &secp).unwrap();
+    assert_eq!(sigs.len(), 2);
+}
+
+/// An ANYONECANPAY sighash excludes a Taproot input from the protected rule:
+/// its signature commits to no other input, so it anchors nothing. Rejected
+/// with [`MissingNonWitnessUtxo`] on the strict path.
+#[test]
+fn anyonecanpay_taproot_excluded_from_protection() {
+    let (_, public_key) = user(1);
+
+    let mut input = tr_input(public_key, 0, Funding::WitnessOnly);
+    input.sighash_type = Some(PsbtSighashType::from(TapSighashType::AllPlusAnyoneCanPay));
+    let psbt = unsigned_psbt(vec![input]);
+    let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
+
+    assert_eq!(
+        signer.signing_set([0]).unwrap_err(),
         SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
     );
 }
@@ -261,7 +402,7 @@ fn p2tr_prevouts_all_requires_funding_utxo_on_every_input() {
     let psbt = unsigned_psbt(vec![tr, empty]);
     let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
 
-    // signing_set succeeds: the authenticated P2TR is in the set, so the
+    // signing_set succeeds: the set is all-P2TR non-ANYONECANPAY, so the
     // non-witness loop is skipped for input 1.
     let secp = Secp256k1::new();
     let set = signer.signing_set([0]).unwrap();

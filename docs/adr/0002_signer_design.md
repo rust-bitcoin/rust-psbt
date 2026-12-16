@@ -26,16 +26,18 @@ let signer = signer.apply(sigs)?;       // Atomic write.
 
 The fee-inflation attack[^2] is why `signing_set` takes an explicit set
 of indexes: the caller declares which inputs are theirs and they intend to
-sign. If the set includes a P2TR input with a non-ANYONECANPAY sighash, the
-BIP-341 commitment to all input amounts protects the whole PSBT. That P2TR
-protector must *itself* carry a `non_witness_utxo`. A witness-only P2TR's
-funding is unauthenticated, so a malicious coordinator could relabel a real
-P2WPKH input as a low-value witness P2TR, and use the forged amount to harvest
-ECDSA signatures across signing sessions. If the set does not include a P2TR
-input, the `signing_set` requires a verifiable `non_witness_utxo` on *every*
-input, preventing an untrusted party from lying about another input's value.
-A `signing_set_unchecked` which skips the fee-inflation checks is exposed for
-scenarios where the caller knows they are safe.
+sign. Strict signing requires one of two conditions. First, every input in
+the set is P2TR with a non-ANYONECANPAY sighash: every released signature
+then commits to *all* input amounts (BIP-341), so a forged value invalidates
+every signature of the set. A Taproot signature cannot cover ECDSA or
+ANYONECANPAY signatures: an alternative spending path on the P2TR input
+lets a malicious coordinator omit that signature from the final transaction,
+freeing the harvested ECDSA signatures from the all-amount commitment, which
+it can then recombine across signing sessions with forged amounts. Second,
+every input carries a verified `non_witness_utxo`, so each amount is
+cryptographically authenticated independently and no claimed fee can be
+forged. A `signing_set_unchecked` which skips the fee-inflation checks is
+exposed for scenarios where the caller knows they are safe.
 
 Verification returns a value whose type is the proof. `SignableInput` is a
 private struct created by `SignableInput::new()`, which runs every structural

@@ -58,17 +58,30 @@ impl Signer {
     /// Runs full verification on each indexed input: funding UTXO consistency,
     /// script matching, taproot key verification, sighash agreement.
     ///
-    /// **Fee-burn safety** requires one of two conditions across the whole PSBT:
+    /// **Fee-burn safety** requires one of two conditions: the first is evaluated
+    /// over the signing set, the second over the whole PSBT:
     ///
-    /// 1. At least one input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash
-    ///    *and* carries its own [`non_witness_utxo`]. The [`non_witness_utxo`]
-    ///    authenticates the input's amount and scriptPubKey (so it is genuinely a
-    ///    P2TR spend whose signature must be broadcast); the BIP-341 sighash then
-    ///    commits to *all* input amounts, so a forged value on any other input
-    ///    invalidates the P2TR signature. [`sign`](SigningSet::sign) enforces that
-    ///    this input actually produces a signature.
+    /// 1. Every input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash.
+    ///    Each generated signature then commits to *all* input amounts, so a
+    ///    forged value invalidates every signature released by this set. A
+    ///    Taproot signature cannot protect ECDSA or ANYONECANPAY signatures,
+    ///    since an alternative spending path may let the transaction omit that
+    ///    Taproot signature.
     /// 2. Every input carries a [`non_witness_utxo`] so each value can be
     ///    cryptographically verified independently.
+    ///
+    /// Some rejected sets are provably harmless: with a single witness-only
+    /// ECDSA input in the PSBT, every releasable signature binds that input's
+    /// claim, so understating it invalidates the very signatures an attacker
+    /// would harvest. A finer rule could admit those sets at the price of a
+    /// third condition resting on set membership and global uniqueness; the
+    /// strict path keeps the two simply-stated conditions, and attested claims
+    /// remain available via [`signing_set_unchecked`](Self::signing_set_unchecked).
+    ///
+    /// No check here protects [`ANYONECANPAY`] signatures: the flag declares the
+    /// signature independent of the other inputs, so signatures from several
+    /// signing sessions remain mutually combinable by design, even with every
+    /// amount verified.
     ///
     /// [`ANYONECANPAY`]: crate::PsbtSighashType::is_anyone_can_pay
     /// [`non_witness_utxo`]: crate::Input::non_witness_utxo
@@ -78,11 +91,10 @@ impl Signer {
     ) -> Result<SigningSet<'_>, SignError> {
         let set = self.signing_set_unchecked(indexes)?;
 
-        let protected = set.inputs.iter().any(|si| {
-            matches!(si.output_type, OutputType::Tr)
-                && !si.sighash_ty.is_anyone_can_pay()
-                && self.psbt.inputs[si.index].non_witness_utxo.is_some()
+        let protected = set.inputs.iter().all(|si| {
+            matches!(si.output_type, OutputType::Tr) && !si.sighash_ty.is_anyone_can_pay()
         });
+
         if !protected {
             for input in &self.psbt.inputs {
                 if input.non_witness_utxo.is_none() {
@@ -1445,24 +1457,6 @@ mod test {
             .unwrap();
         assert_eq!(msg, Message::from(expected));
         assert_eq!(ty, TapSighashType::Default);
-    }
-
-    #[test]
-    fn witness_only_p2tr_is_rejected_without_non_witness_utxo() {
-        // A witness-only P2TR input carries an unauthenticated amount, so it cannot
-        // serve as the fee-burn protector for the strict `signing_set` path. Like any
-        // other witness-only input, it is rejected when no P2TR input with its own
-        // `non_witness_utxo` protects the transaction.
-        let xonly = XOnlyPublicKey::from_slice(&[2u8; 32]).unwrap();
-        let script_pubkey = ScriptBuf::new_p2tr(&Secp256k1::verification_only(), xonly, None);
-        let mut psbt = single_input_psbt();
-        psbt.inputs[0].witness_utxo = Some(TxOut { value: Amount::from_sat(1_000), script_pubkey });
-
-        let signer = Signer::new(psbt.try_resolve().unwrap()).unwrap();
-        assert_eq!(
-            signer.signing_set([0]).unwrap_err(),
-            SignError::FundingUtxo(FundingUtxoError::MissingNonWitnessUtxo)
-        );
     }
 
     #[test]
