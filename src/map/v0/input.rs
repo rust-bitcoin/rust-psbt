@@ -30,8 +30,8 @@ use super::super::input::{
 use super::super::input::{DleqPairIter, EcdhPairIter};
 use super::super::por_commitment::PorCommitment;
 use super::super::{
-    Key, KeyDecoder, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair, SeparatorEncoder,
-    TapInternalKeyPair, UnknownKeyValueIter,
+    Key, KeyDecoder, Preimage, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair,
+    SeparatorEncoder, TapInternalKeyPair, Unknown, UnknownKeyValueIter,
 };
 use crate::consts::{
     PSBT_IN_FINAL_SCRIPTSIG, PSBT_IN_FINAL_SCRIPTWITNESS, PSBT_IN_NON_WITNESS_UTXO,
@@ -729,8 +729,8 @@ pub(crate) struct InputV0 {
     pub(crate) sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
     #[cfg(feature = "silent-payments")]
     pub(crate) sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
-    pub(crate) proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    pub(crate) unknowns: BTreeMap<InputUnknownKey, Vec<u8>>,
+    pub(crate) proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    pub(crate) unknowns: BTreeMap<InputUnknownKey, Unknown>,
 }
 
 impl InputV0 {
@@ -804,8 +804,8 @@ pub(crate) struct InputMapDecoder {
     sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
     #[cfg(feature = "silent-payments")]
     sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
-    proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    unknowns: BTreeMap<InputUnknownKey, Vec<u8>>,
+    proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    unknowns: BTreeMap<InputUnknownKey, Unknown>,
 }
 
 impl Decoder for InputMapDecoder {
@@ -1059,7 +1059,7 @@ impl Decoder for InputMapDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.ripemd160_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
@@ -1071,7 +1071,7 @@ impl Decoder for InputMapDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.sha256_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
@@ -1083,7 +1083,7 @@ impl Decoder for InputMapDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.hash160_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
@@ -1095,7 +1095,7 @@ impl Decoder for InputMapDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.hash256_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = InputStage::DecodingSeparator;
                 }
@@ -1157,7 +1157,7 @@ impl Decoder for InputMapDecoder {
                     if self.proprietaries.contains_key(&prop_key) {
                         return Err(InputDecodeError::DuplicateKey(prop_key.to_key()));
                     }
-                    self.proprietaries.insert(prop_key, value);
+                    self.proprietaries.insert(prop_key, Proprietary(value));
                     self.stage = InputStage::DecodingSeparator;
                 }
                 InputStage::DecodingUnknown { key, decoder } => {
@@ -1165,7 +1165,7 @@ impl Decoder for InputMapDecoder {
                     if self.unknowns.contains_key(&key) {
                         return Err(InputDecodeError::DuplicateKey(key.into_key()));
                     }
-                    self.unknowns.insert(key, value);
+                    self.unknowns.insert(key, Unknown(value));
                     self.stage = InputStage::DecodingSeparator;
                 }
                 #[cfg(feature = "silent-payments")]

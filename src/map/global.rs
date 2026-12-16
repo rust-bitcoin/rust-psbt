@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 use alloc::collections::{btree_map, BTreeMap};
-use alloc::vec::Vec;
 use core::convert::TryFrom;
 use core::fmt;
 
@@ -17,8 +16,8 @@ use bitcoin_consensus_encoding::{
 use super::count::{Count, CountEncoder};
 use super::framing::{KeyValueEncoder, KeyValueIter, ValueDecoder, ValueDecoderError};
 use super::{
-    Key, KeyDecoder, ProprietaryKey, ProprietaryKeyValueIter, SeparatorEncoder, UnknownKey,
-    UnknownKeyValueIter,
+    Key, KeyDecoder, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, SeparatorEncoder,
+    Unknown, UnknownKey, UnknownKeyValueIter,
 };
 use crate::consts::{
     PSBT_GLOBAL_FALLBACK_LOCKTIME, PSBT_GLOBAL_INPUT_COUNT, PSBT_GLOBAL_OUTPUT_COUNT,
@@ -150,11 +149,11 @@ pub struct Global {
     #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
     pub sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
     /// Global proprietary key-value pairs.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
+    pub proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     /// Unknown global key-value pairs.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub unknowns: BTreeMap<GlobalUnknownKey, Vec<u8>>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
+    pub unknowns: BTreeMap<GlobalUnknownKey, Unknown>,
 }
 
 impl Global {
@@ -351,8 +350,8 @@ pub struct GlobalDecoder {
     sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
     #[cfg(feature = "silent-payments")]
     sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
-    proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    unknowns: BTreeMap<GlobalUnknownKey, Vec<u8>>,
+    proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    unknowns: BTreeMap<GlobalUnknownKey, Unknown>,
 }
 
 impl Decoder for GlobalDecoder {
@@ -549,7 +548,7 @@ impl Decoder for GlobalDecoder {
                     })?;
                     match self.proprietaries.entry(pk) {
                         btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
+                            e.insert(Proprietary(value));
                         }
                         btree_map::Entry::Occupied(e) => {
                             return Err(GlobalDecodeError::DuplicateKey(e.key().to_key()));
@@ -562,7 +561,7 @@ impl Decoder for GlobalDecoder {
                     if self.unknowns.contains_key(&key) {
                         return Err(GlobalDecodeError::DuplicateKey(key.into_key()));
                     }
-                    self.unknowns.insert(key, value);
+                    self.unknowns.insert(key, Unknown(value));
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 #[cfg(feature = "silent-payments")]
@@ -997,11 +996,11 @@ mod tests {
         let mut global = Global::default();
         global.proprietaries.insert(
             ProprietaryKey { prefix: b"test".to_vec(), subtype: 0x42, key: vec![1, 2, 3] },
-            vec![0xde, 0xad],
+            Proprietary(vec![0xde, 0xad]),
         );
         global.unknowns.insert(
             GlobalUnknownKey::new(Key { type_value: 0x51, key: vec![0xaa, 0xbb] }).unwrap(),
-            vec![0xcc, 0xdd],
+            Unknown(vec![0xcc, 0xdd]),
         );
 
         check_global(&global);

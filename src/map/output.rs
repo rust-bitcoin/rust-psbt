@@ -18,8 +18,8 @@ use bitcoin_consensus_encoding::{
 
 use super::framing::{KeyValueEncoder, KeyValueIter, ValueDecoder};
 use super::{
-    Key, KeyDecoder, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair, SeparatorEncoder,
-    TapInternalKeyPair, UnknownKey, UnknownKeyValueIter,
+    Key, KeyDecoder, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair,
+    SeparatorEncoder, TapInternalKeyPair, Unknown, UnknownKey, UnknownKeyValueIter,
 };
 use crate::consts::{
     PSBT_OUT_AMOUNT, PSBT_OUT_BIP32_DERIVATION, PSBT_OUT_PROPRIETARY, PSBT_OUT_REDEEM_SCRIPT,
@@ -145,11 +145,11 @@ pub struct Output {
     #[cfg(feature = "silent-payments")]
     pub sp_v0_label: Option<u32>,
     /// Proprietary key-value pairs for this output.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
+    pub proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     /// Unknown key-value pairs for this output.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub unknowns: BTreeMap<OutputUnknownKey, Vec<u8>>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
+    pub unknowns: BTreeMap<OutputUnknownKey, Unknown>,
 }
 
 impl Output {
@@ -265,8 +265,8 @@ pub struct OutputDecoder {
     sp_v0_info: Option<SpV0Info>,
     #[cfg(feature = "silent-payments")]
     sp_v0_label: Option<u32>,
-    proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    unknowns: BTreeMap<OutputUnknownKey, Vec<u8>>,
+    proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    unknowns: BTreeMap<OutputUnknownKey, Unknown>,
 }
 
 #[derive(Debug, Default)]
@@ -602,7 +602,7 @@ impl Decoder for OutputDecoder {
                     })?;
                     match self.proprietaries.entry(pk) {
                         btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
+                            e.insert(Proprietary(value));
                         }
                         btree_map::Entry::Occupied(_) =>
                             return Err(OutputDecodeError::DuplicateKey(key)),
@@ -614,7 +614,7 @@ impl Decoder for OutputDecoder {
                     if self.unknowns.contains_key(&key) {
                         return Err(OutputDecodeError::DuplicateKey(key.into_key()));
                     }
-                    self.unknowns.insert(key, value);
+                    self.unknowns.insert(key, Unknown(value));
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 DecoderStage::Done(output) => {
@@ -1140,7 +1140,7 @@ mod tests {
                 subtype: 42,
                 key: vec![0xbe, 0xef],
             },
-            vec![0x01, 0x02],
+            Proprietary(vec![0x01, 0x02]),
         );
 
         output.tap_internal_key = Some(xonly);

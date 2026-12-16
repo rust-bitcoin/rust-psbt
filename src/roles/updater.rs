@@ -15,7 +15,7 @@ use crate::encoding::codecs::leaf_script::TapLeafScript;
 use crate::output::Output;
 use crate::psbt::{CombineError, Psbt, ResolvedPsbt};
 use crate::roles::signer::Signer;
-use crate::{PreimageMap, ProprietaryKey, PsbtSighashType, SignError};
+use crate::{PreimageMap, Proprietary, ProprietaryKey, PsbtSighashType, SignError};
 
 /// Implements the BIP-370 Updater role.
 ///
@@ -104,7 +104,7 @@ pub struct GlobalPatch {
     /// Global xpubs used for BIP-32 key derivation.
     pub xpubs: BTreeMap<Xpub, KeySource>,
     /// Proprietary key-value pairs in the global map.
-    pub proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
+    pub proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
 }
 
 /// The Updater-writable fields of a PSBT input.
@@ -145,7 +145,7 @@ pub struct InputPatch {
     /// Taproot merkle root (BIP-371).
     pub tap_merkle_root: Option<TapNodeHash>,
     /// Proprietary key-value pairs for this input (BIP-174).
-    pub proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
+    pub proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
 }
 
 /// The Updater-writable fields of a PSBT output.
@@ -168,7 +168,7 @@ pub struct OutputPatch {
     #[cfg(feature = "silent-payments")]
     pub sp_v0_label: Option<u32>,
     /// Proprietary key-value pairs for this output (BIP-174).
-    pub proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
+    pub proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
 }
 
 impl Updater {

@@ -37,7 +37,7 @@ use crate::consts::{PSBT_GLOBAL_UNSIGNED_TX, PSBT_SEPARATOR};
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::map::error::{GlobalDecodeError, KeyDecodeError, XpubDecodeError};
 use crate::map::framing::{KeyValueEncoder, ValueDecoder, ValueDecoderError};
-use crate::map::{Key, KeyDecoder, ProprietaryKey, ProprietaryKeyValueIter};
+use crate::map::{Key, KeyDecoder, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, Unknown};
 #[cfg(feature = "silent-payments")]
 use crate::silent_payments::DleqProof;
 use crate::version::{Version, VersionDecoderError};
@@ -273,8 +273,8 @@ pub(crate) struct GlobalMapDecoder {
     sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
     #[cfg(feature = "silent-payments")]
     sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
-    proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    unknowns: BTreeMap<GlobalUnknownKey, Vec<u8>>,
+    proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    unknowns: BTreeMap<GlobalUnknownKey, Unknown>,
     tx_inputs: Option<Vec<(Txid, u32, Sequence)>>,
     tx_outputs: Option<Vec<(Amount, ScriptBuf)>>,
     tx_lock_time: Option<absolute::LockTime>,
@@ -429,7 +429,7 @@ impl Decoder for GlobalMapDecoder {
                     if self.proprietaries.contains_key(&prop_key) {
                         return Err(GlobalDecodeError::DuplicateKey(prop_key.to_key()));
                     }
-                    self.proprietaries.insert(prop_key, value);
+                    self.proprietaries.insert(prop_key, Proprietary(value));
                     self.stage = Stage::DecodingSeparator;
                 }
                 Stage::DecodingUnknown { key, decoder } => {
@@ -437,7 +437,7 @@ impl Decoder for GlobalMapDecoder {
                     if self.unknowns.contains_key(&key) {
                         return Err(GlobalDecodeError::DuplicateKey(key.into_key()));
                     }
-                    self.unknowns.insert(key, value);
+                    self.unknowns.insert(key, Unknown(value));
                     self.stage = Stage::DecodingSeparator;
                 }
                 #[cfg(feature = "silent-payments")]

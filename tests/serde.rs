@@ -14,7 +14,7 @@ use psbt_v2::bitcoin::taproot::TapNodeHash;
 use psbt_v2::bitcoin::{Amount, OutPoint, PublicKey, ScriptBuf, Sequence, TxOut};
 use psbt_v2::{
     Count, Global, GlobalUnknownKey, InputBuilder, InputUnknownKey, Key, Output, OutputUnknownKey,
-    ProprietaryKey, Psbt, PsbtSighashType, RequiredHeightLockTime,
+    Preimage, Proprietary, ProprietaryKey, Psbt, PsbtSighashType, RequiredHeightLockTime, Unknown,
 };
 
 /// A populated PSBT survives a JSON serialize-deserialize round-trip.
@@ -55,15 +55,15 @@ fn round_trip_json() {
     let preimage = vec![0xdd; 8];
     let hash = sha256d::Hash::hash(&preimage);
     let mut preimages = psbt_v2::PreimageMap::new();
-    preimages.insert(hash, preimage).unwrap();
+    preimages.insert(hash, Preimage(preimage)).unwrap();
     input.hash256_preimages = preimages;
     input.proprietaries = BTreeMap::from([(
         ProprietaryKey { prefix: b"test".to_vec(), subtype: 0x01u64, key: vec![0xaa; 2] },
-        vec![0xbb; 4],
+        Proprietary(vec![0xbb; 4]),
     )]);
     input.unknowns = BTreeMap::from([(
         InputUnknownKey::new(Key { type_value: 0x7f, key: vec![0x01; 2] }).unwrap(),
-        vec![0xcc; 4],
+        Unknown(vec![0xcc; 4]),
     )]);
 
     let mut output =
@@ -74,11 +74,11 @@ fn round_trip_json() {
     output.bip32_derivations = BTreeMap::from([(pk, key_source)]);
     output.unknowns = BTreeMap::from([(
         OutputUnknownKey::new(Key { type_value: 0xfd, key: vec![0x02; 2] }).unwrap(),
-        vec![0xee; 4],
+        Unknown(vec![0xee; 4]),
     )]);
     output.proprietaries = BTreeMap::from([(
         ProprietaryKey { prefix: b"acme".to_vec(), subtype: 0x00u64, key: vec![0x03; 1] },
-        vec![0xff; 3],
+        Proprietary(vec![0xff; 3]),
     )]);
 
     let global = {
@@ -88,11 +88,11 @@ fn round_trip_json() {
         g.output_count = Count::from(1);
         g.unknowns = BTreeMap::from([(
             GlobalUnknownKey::new(Key { type_value: 0xfd, key: vec![0x03; 2] }).unwrap(),
-            vec![0xaa; 4],
+            Unknown(vec![0xaa; 4]),
         )]);
         g.proprietaries = BTreeMap::from([(
             ProprietaryKey { prefix: b"rust".to_vec(), subtype: 0x02u64, key: vec![0x04; 1] },
-            vec![0xbb; 3],
+            Proprietary(vec![0xbb; 3]),
         )]);
         g
     };
