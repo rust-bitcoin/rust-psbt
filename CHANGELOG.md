@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
 - `Signer::signing_set` no longer treats an authenticated P2TR input as
   fee-inflation protection for ECDSA or ANYONECANPAY signatures: an alternative
   spending path may let the transaction omit that Taproot signature entirely,
@@ -155,7 +157,8 @@ testing. Currently we expose the v0 API pretty much as it is in `rust-bitcoin` a
 
 Enjoy!
 
-[Unreleased]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.5.0...HEAD
+[Unreleased]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.5.1...HEAD
+[0.5.1]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.5.0...psbt-v2-0.5.1
 [0.5.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.4.0...psbt-v2-0.5.0
 [0.4.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.3.0...psbt-v2-0.4.0
 [0.3.0]: https://github.com/rust-bitcoin/rust-psbt/compare/psbt-v2-0.2.0...psbt-v2-0.3.0
