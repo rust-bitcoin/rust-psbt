@@ -196,8 +196,7 @@ impl Extractor {
             .checked_sub(output_value)
             .map(Amount::from_sat)
             .ok_or(ExtractError::Fee(FeeError::Negative))?;
-        let fee_rate =
-            FeeRate::from_sat_per_kwu(fee.to_sat().saturating_mul(1000) / tx.weight().to_wu());
+        let fee_rate = fee.div_by_weight_floor(tx.weight()).unwrap_or(FeeRate::MAX);
         if fee_rate > max_fee_rate {
             return Err(ExtractError::FeeTooHigh { fee: fee_rate, max: max_fee_rate });
         }
@@ -217,8 +216,7 @@ impl Extractor {
     ) -> Result<Transaction, ExtractError> {
         let tx = self.internal_extract_tx();
         let fee = self.0.fee_unchecked().map_err(ExtractError::Fee)?;
-        let fee_rate =
-            FeeRate::from_sat_per_kwu(fee.to_sat().saturating_mul(1000) / tx.weight().to_wu());
+        let fee_rate = fee.div_by_weight_floor(tx.weight()).unwrap_or(FeeRate::MAX);
         if fee_rate > max_fee_rate {
             return Err(ExtractError::FeeTooHigh { fee: fee_rate, max: max_fee_rate });
         }
@@ -370,8 +368,8 @@ mod fee_rate_tests {
     use crate::psbt::Psbt;
     use crate::{Count, Global, Input, Output};
 
-    fn finalized_input() -> Input {
-        let tx_out = TxOut { value: Amount::from_sat(50_000), script_pubkey: ScriptBuf::new() };
+    fn finalized_input_with_value(value: Amount) -> Input {
+        let tx_out = TxOut { value, script_pubkey: ScriptBuf::new() };
         let funding_tx = Transaction {
             version: Version::TWO,
             lock_time: LockTime::ZERO,
@@ -387,6 +385,8 @@ mod fee_rate_tests {
         input.final_script_witness = Some(witness);
         input
     }
+
+    fn finalized_input() -> Input { finalized_input_with_value(Amount::from_sat(50_000)) }
 
     fn plain_output() -> Output {
         Output::new(TxOut {
@@ -471,5 +471,30 @@ mod fee_rate_tests {
         assert!(extractor
             .extract_tx_with_fee_limit(FeeRate::from_sat_per_kwu(rate), &secp)
             .is_ok());
+    }
+
+    #[test]
+    fn fee_rate_saturates_for_absurd_fee() {
+        let mut psbt = psbt_with(plain_output());
+        psbt.inputs[0] = finalized_input_with_value(Amount::from_sat(u64::MAX));
+        let extractor = Extractor::new(psbt.try_resolve().unwrap()).expect("finalized psbt");
+
+        assert!(extractor
+            .extract_tx_with_fee_limit_unchecked(FeeRate::from_sat_per_kwu(u64::MAX - 1))
+            .is_err());
+    }
+
+    #[cfg(feature = "miniscript")]
+    #[test]
+    fn fee_rate_saturates_for_absurd_fee_authenticated() {
+        let secp = bitcoin::secp256k1::Secp256k1::verification_only();
+        let mut psbt = psbt_with(plain_output());
+        psbt.inputs[0] = finalized_input_with_value(Amount::from_sat(u64::MAX));
+        let extractor = Extractor::new(psbt.try_resolve().unwrap()).expect("finalized psbt");
+
+        match extractor.extract_tx_with_fee_limit(FeeRate::from_sat_per_kwu(u64::MAX - 1), &secp) {
+            Err(ExtractError::FeeTooHigh { fee, .. }) => assert_eq!(fee, FeeRate::MAX),
+            other => panic!("expected FeeTooHigh, got {:?}", other.map(|_| ())),
+        }
     }
 }
