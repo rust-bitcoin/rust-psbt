@@ -53,12 +53,12 @@ impl Signer {
     /// Returns this PSBT's unique identification.
     pub fn id(&self) -> Txid { self.psbt.id() }
 
-    /// Builds a [`SigningSet`] for `indexes` with full verification and fee-burn safety checks.
+    /// Builds a [`SigningSet`] for `indexes` with full verification and fee-inflation safety checks.
     ///
     /// Runs full verification on each indexed input: funding UTXO consistency,
     /// script matching, taproot key verification, sighash agreement.
     ///
-    /// **Fee-burn safety** requires one of two conditions: the first is evaluated
+    /// **Fee-inflation safety** requires one of two conditions: the first is evaluated
     /// over the signing set, the second over the whole PSBT:
     ///
     /// 1. Every input in `indexes` is P2TR with a non-[`ANYONECANPAY`] sighash.
@@ -109,10 +109,10 @@ impl Signer {
         Ok(set)
     }
 
-    /// Builds a [`SigningSet`] for `indexes` **without** fee-burn safety checks.
+    /// Builds a [`SigningSet`] for `indexes` **without** fee-inflation safety checks.
     ///
     /// Only use when you have externally verified all amounts for input UTXOs or you accept the
-    /// fee-burn risk.
+    /// fee-inflation risk.
     ///
     /// Still runs structural validation on each input (UTXO presence, sighash
     /// bounds, script code availability).
@@ -130,12 +130,12 @@ impl Signer {
         Ok(SigningSet { signer: self, inputs, grind: Grind::LowR })
     }
 
-    /// Builds a [`SigningSet`] for **all** inputs with fee-burn safety checks.
+    /// Builds a [`SigningSet`] for **all** inputs with fee-inflation safety checks.
     pub fn signing_all(&self) -> Result<SigningSet<'_>, SignError> {
         self.signing_set(0..self.psbt.inputs.len())
     }
 
-    /// Builds a [`SigningSet`] for **all** inputs without fee-burn safety checks.
+    /// Builds a [`SigningSet`] for **all** inputs without fee-inflation safety checks.
     pub fn signing_all_unchecked(&self) -> Result<SigningSet<'_>, SignError> {
         self.signing_set_unchecked(0..self.psbt.inputs.len())
     }

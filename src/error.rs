@@ -407,7 +407,7 @@ pub enum FundingUtxoError {
     MissingUtxo,
     /// Witness-only UTXO without a non-witness UTXO for independent verification.
     ///
-    /// Returned by [`signing_set`](crate::Signer::signing_set) when fee-burn protection is
+    /// Returned by [`signing_set`](crate::Signer::signing_set) when fee-inflation protection is
     /// active and the non-witness UTXO field required for independent value verification is absent.
     MissingNonWitnessUtxo,
     /// Witness and non witness utxo were provided, but they do not match.
