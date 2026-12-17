@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- `Signer::signing_set` no longer treats an authenticated P2TR input as
+  fee-inflation protection for ECDSA or ANYONECANPAY signatures: an alternative
+  spending path may let the transaction omit that Taproot signature entirely,
+  so its all-amount commitment never constrains the released signatures.
+  Protection now requires every input in the signing set to be P2TR with a
+  non-ANYONECANPAY sighash, or every input to carry a `non_witness_utxo`. Some
+  previously accepted sets that are provably harmless (a PSBT with a single
+  witness-only ECDSA input, whose claim every releasable signature binds) are
+  rejected too to keep the rule uniform; for those cases, supply the missing
+  `non_witness_utxo` or use `signing_set_unchecked` with out-of-band
+  attestation.
 - Add `SigningSet::sign_with_rng` for caller-provided Schnorr auxiliary randomness
   with the `rand` feature, including in `no_std` builds.
 

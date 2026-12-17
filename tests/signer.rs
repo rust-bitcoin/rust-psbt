@@ -165,8 +165,7 @@ fn wpkh_input(public_key: PublicKey, vout: usize, funding: Funding) -> Input {
 }
 
 /// A fully-funded P2TR key-path input worth 1,000 sats whose internal key is `public_key`'s,
-/// recorded in `tap_key_origins`. Carries its own `non_witness_utxo` so it is an
-/// authenticated fee-inflation protector under the strict `signing_set` path.
+/// recorded in `tap_key_origins`.
 fn tr_input(public_key: PublicKey) -> Input {
     let secp = Secp256k1::verification_only();
     let xonly = public_key.inner.x_only_public_key().0;
