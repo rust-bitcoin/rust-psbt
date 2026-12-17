@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Integration tests for fee-burn safety checks in
+//! Integration tests for fee-inflation safety checks in
 //! [`Signer::signing_set`] and the extractor fee limit.
 //!
-//! The fee-burn check ensures that either:
+//! The fee-inflation check ensures that either:
 //! 1. Every input in the signing set is P2TR with a non-ANYONECANPAY sighash
 //!    (each BIP-341 signature then commits to all input amounts), or
 //! 2. Every input carries a structurally valid [`non_witness_utxo`] so each
@@ -116,7 +116,7 @@ enum Funding {
     WitnessOnly,
 }
 
-/// Every input carries a full non-witness UTXO, fee-burn protection passes.
+/// Every input carries a full non-witness UTXO, fee-inflation protection passes.
 #[test]
 fn all_inputs_full_utxo_accepted() {
     let (_, public_key) = user(1);
@@ -348,9 +348,9 @@ fn mismatched_utxos_rejected() {
     );
 }
 
-/// [`signing_set_unchecked`] skips the fee-burn check entirely, witness-only inputs are accepted.
+/// [`signing_set_unchecked`] skips the fee-inflation check entirely, witness-only inputs are accepted.
 #[test]
-fn signing_set_unchecked_skips_fee_burn_check() {
+fn signing_set_unchecked_skips_fee_inflation_check() {
     let (_, public_key) = user(1);
     let mut psbt = unsigned_psbt(vec![wpkh_input(public_key, 0, Funding::Full)]);
     witness_only(&mut psbt);
@@ -358,7 +358,7 @@ fn signing_set_unchecked_skips_fee_burn_check() {
     assert!(signer.signing_set_unchecked([0]).is_ok());
 }
 
-/// When fee-burn protection is satisified (all full UTXOs), the constructed [`SigningSet`]
+/// When fee-inflation protection is satisified (all full UTXOs), the constructed [`SigningSet`]
 /// can produce signatures normally.
 #[test]
 fn protected_inputs_can_be_signed() {
