@@ -9,6 +9,7 @@ use alloc::collections::{btree_map, BTreeMap};
 use alloc::vec::Vec;
 
 use bitcoin::bip32::KeySource;
+use bitcoin::blockdata::transaction::TransactionEncoder;
 use bitcoin::hashes::{hash160, ripemd160, sha256, sha256d, Hash};
 use bitcoin::key::{PublicKey, XOnlyPublicKey};
 use bitcoin::taproot::{ControlBlock, TapLeafHash, TapNodeHash};
@@ -16,8 +17,8 @@ use bitcoin::taproot::{ControlBlock, TapLeafHash, TapNodeHash};
 use bitcoin::CompressedPublicKey;
 use bitcoin::{ecdsa, taproot, OutPoint, ScriptBuf, Sequence, Transaction, TxOut, Txid, Witness};
 use bitcoin_consensus_encoding::{
-    ByteVecDecoder, CompactSizeEncoder, Decode, Decoder, DecoderStatus, Encoder, EncoderStatus,
-    ExactVecDecoderWith, IterEncoder,
+    ByteVecDecoder, CompactSizeEncoder, Decode, Decoder, DecoderStatus, Encode, Encoder,
+    EncoderStatus, ExactVecDecoderWith, IterEncoder,
 };
 
 use super::super::input::{
@@ -64,12 +65,7 @@ pub struct InputMapEncoder<'e> {
 }
 
 enum State<'e> {
-    NonWitnessUtxo(
-        KeyValueEncoder<
-            CompactSizeEncoder,
-            crate::encoding::ExactLenEncoder<'e, bitcoin::Transaction>,
-        >,
-    ),
+    NonWitnessUtxo(KeyValueEncoder<CompactSizeEncoder, TransactionEncoder<'e>>),
     WitnessUtxo(WitnessUtxoPair<'e>),
     PartialSigs(IterEncoder<PartialSigIter<'e>>),
     SighashType(SighashPair<'e>),
@@ -141,7 +137,7 @@ impl<'e> InputMapEncoder<'e> {
         if let Some(tx) = &input.non_witness_utxo {
             State::NonWitnessUtxo(KeyValueEncoder::from_sized_kv(
                 CompactSizeEncoder::new_u64(PSBT_IN_NON_WITNESS_UTXO),
-                crate::encoding::ExactLenEncoder::new(tx, tx.total_size()),
+                tx.encoder(),
             ))
         } else {
             Self::witness_utxo_or_next(input)
@@ -225,7 +221,7 @@ impl<'e> InputMapEncoder<'e> {
         if let Some(witness) = &input.final_script_witness {
             State::FinalScriptWitness(KeyValueEncoder::from_sized_kv(
                 CompactSizeEncoder::new_u64(PSBT_IN_FINAL_SCRIPTWITNESS),
-                crate::encoding::ExactLenEncoder::new(witness, witness.size()),
+                witness.encoder(),
             ))
         } else {
             Self::por_commitment_or_next(input)

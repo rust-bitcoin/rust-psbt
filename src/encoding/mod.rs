@@ -27,8 +27,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use bitcoin_consensus_encoding::{
-    CompactSizeEncoder, DecodeError, Decoder, DecoderStatus, Encode, Encoder, Encoder2,
-    EncoderStatus, ExactSizeEncoder, IterEncoder, VecDecoderError, VecDecoderWith,
+    CompactSizeEncoder, DecodeError, Decoder, DecoderStatus, Encoder, Encoder2, EncoderStatus,
+    ExactSizeEncoder, IterEncoder, VecDecoderError, VecDecoderWith,
 };
 
 /// Types that can be PSBT-decoded.
@@ -211,54 +211,11 @@ impl<T: PsbtDecode> Decoder for VecDecoder<T> {
     fn read_limit(&self) -> usize { self.0.read_limit() }
 }
 
-/// An encoder whose remaining length is known up front, delegating chunk
-/// production to the inner consensus encoder.
-///
-/// Used for types whose consensus encoder does not implement
-/// [`ExactSizeEncoder`] because its inner chain contains iterator-based
-/// components (e.g. [`Transaction`], [`Witness`]). The caller
-/// supplies the total serialized size, e.g. [`Transaction::total_size`],
-/// or `Witness::size()`.
-pub(crate) struct ExactLenEncoder<'e, T: Encode + 'e> {
-    inner: T::Encoder<'e>,
-    remaining: usize,
-}
-
-impl<'e, T: Encode> ExactLenEncoder<'e, T> {
-    /// Wraps `value`'s consensus encoder; `len` is its total serialized size.
-    pub(crate) fn new(value: &'e T, len: usize) -> Self {
-        Self { inner: value.encoder(), remaining: len }
-    }
-}
-
-impl<'e, T: Encode> Encoder for ExactLenEncoder<'e, T>
-where
-    T: 'e,
-{
-    fn current_chunk(&self) -> &[u8] { self.inner.current_chunk() }
-
-    fn advance(&mut self) -> EncoderStatus {
-        let chunk_len = self.inner.current_chunk().len();
-        let status = self.inner.advance();
-        self.remaining = self.remaining.saturating_sub(chunk_len);
-        status
-    }
-}
-
-impl<T: Encode> ExactSizeEncoder for ExactLenEncoder<'_, T> {
-    fn len(&self) -> usize { self.remaining }
-}
-
 #[cfg(test)]
 mod tests {
-    use bitcoin::hashes::Hash as _;
-    use bitcoin::{
-        absolute, transaction, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid,
-        Witness,
-    };
+    use bitcoin::Sequence;
 
     use super::*;
-    use crate::encoding::encode_to_vec;
 
     #[test]
     fn encoders_next_yields_items_then_none() {
@@ -304,71 +261,5 @@ mod tests {
 
         assert!(encoder.advance().has_finished(), "finished");
         assert_eq!(encoder.len(), 0, "nothing remains after finish");
-    }
-
-    fn sample_txin(with_witness: bool) -> TxIn {
-        TxIn {
-            previous_output: OutPoint { txid: Txid::all_zeros(), vout: 0 },
-            script_sig: ScriptBuf::new(),
-            sequence: Sequence::MAX,
-            witness: if with_witness {
-                Witness::from_slice(&[alloc::vec![0x51], alloc::vec![0x52]])
-            } else {
-                Witness::new()
-            },
-        }
-    }
-
-    fn sample_tx(with_witness: bool) -> Transaction {
-        Transaction {
-            version: transaction::Version::TWO,
-            lock_time: absolute::LockTime::ZERO,
-            input: alloc::vec![sample_txin(with_witness)],
-            output: alloc::vec![sample_txout()],
-        }
-    }
-
-    fn sample_txout() -> TxOut {
-        TxOut {
-            value: bitcoin::Amount::from_sat(500),
-            script_pubkey: ScriptBuf::from_bytes(alloc::vec![0x51]),
-        }
-    }
-
-    fn finalize(mut encoder: impl ExactSizeEncoder) {
-        let mut expected = encoder.len();
-        loop {
-            let consumed = encoder.current_chunk().len();
-            expected -= consumed;
-            if encoder.advance().has_finished() {
-                break;
-            }
-            assert_eq!(encoder.len(), expected, "len counts down on advance");
-        }
-        assert_eq!(encoder.len(), expected);
-    }
-
-    #[test]
-    fn exact_len_encoder_counts_down() {
-        for tx in [sample_tx(false), sample_tx(true)] {
-            let encoder = ExactLenEncoder::new(&tx, tx.total_size());
-            assert_eq!(encoder.len(), tx.total_size());
-            finalize(encoder);
-        }
-    }
-
-    #[test]
-    fn exact_len_encoder_matches_encode_to_vec() {
-        for tx in [sample_tx(false), sample_tx(true)] {
-            let mut wrapper = ExactLenEncoder::new(&tx, tx.total_size());
-            let mut bytes = alloc::vec::Vec::new();
-            loop {
-                bytes.extend_from_slice(wrapper.current_chunk());
-                if wrapper.advance().has_finished() {
-                    break;
-                }
-            }
-            assert_eq!(bytes, encode_to_vec(&tx));
-        }
     }
 }

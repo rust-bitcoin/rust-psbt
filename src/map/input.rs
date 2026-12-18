@@ -8,6 +8,8 @@ use core::fmt;
 #[cfg(feature = "miniscript")]
 use bitcoin::bip32::DerivationPath;
 use bitcoin::bip32::KeySource;
+use bitcoin::blockdata::transaction::TransactionEncoder;
+use bitcoin::blockdata::witness::WitnessEncoder;
 use bitcoin::hashes::{hash160, ripemd160, sha256, sha256d, Hash};
 use bitcoin::key::{PublicKey, XOnlyPublicKey};
 use bitcoin::locktime::absolute;
@@ -23,8 +25,8 @@ use bitcoin::{
     ecdsa, taproot, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
 };
 use bitcoin_consensus_encoding::{
-    ArrayEncoder, ByteVecDecoder, CompactSizeEncoder, Decode, Decoder, DecoderStatus, Encoder,
-    Encoder2, EncoderStatus, ExactVecDecoderWith, IterEncoder,
+    ArrayEncoder, ByteVecDecoder, CompactSizeEncoder, Decode, Decoder, DecoderStatus, Encode,
+    Encoder, Encoder2, EncoderStatus, ExactVecDecoderWith, IterEncoder,
 };
 #[cfg(feature = "miniscript")]
 use miniscript::descriptor::ShInner;
@@ -60,7 +62,7 @@ use crate::encoding::codecs::ecdsa_signature::EcdsaSignatureDecoder;
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::encoding::codecs::leaf_script::{LeafScriptDecoder, TapLeafScript};
 use crate::encoding::codecs::taproot_signature::TaprootSignatureDecoder;
-use crate::encoding::{ExactLenEncoder, PsbtDecode, PsbtEncode};
+use crate::encoding::{PsbtDecode, PsbtEncode};
 use crate::error::FundingUtxoError;
 #[cfg(feature = "miniscript")]
 use crate::error::SignatureSource;
@@ -2040,13 +2042,10 @@ impl<'e> InputMapEncoder<'e> {
 
     fn non_witness_utxo_state(&self) -> Option<EncoderState<'e>> {
         match &self.input.non_witness_utxo {
-            Some(tx) => {
-                let exact = ExactLenEncoder::new(tx, tx.total_size());
-                Some(EncoderState::NonWitnessUtxo(KeyValueEncoder::from_sized_kv(
-                    CompactSizeEncoder::new_u64(PSBT_IN_NON_WITNESS_UTXO),
-                    exact,
-                )))
-            }
+            Some(tx) => Some(EncoderState::NonWitnessUtxo(KeyValueEncoder::from_sized_kv(
+                CompactSizeEncoder::new_u64(PSBT_IN_NON_WITNESS_UTXO),
+                tx.encoder(),
+            ))),
             None => self.witness_utxo_state(),
         }
     }
@@ -2115,13 +2114,11 @@ impl<'e> InputMapEncoder<'e> {
 
     fn final_script_witness_state(&self) -> Option<EncoderState<'e>> {
         match &self.input.final_script_witness {
-            Some(witness) => {
-                let exact = ExactLenEncoder::new(witness, witness.size());
+            Some(witness) =>
                 Some(EncoderState::FinalScriptWitness(KeyValueEncoder::from_sized_kv(
                     CompactSizeEncoder::new_u64(PSBT_IN_FINAL_SCRIPTWITNESS),
-                    exact,
-                )))
-            }
+                    witness.encoder(),
+                ))),
             None => self.por_commitment_state(),
         }
     }
@@ -2556,13 +2553,13 @@ pub(crate) type TapKeyOriginIter<'e> = KeyValueIter<
 >;
 /// Encoder for the non-witness-utxo key-value pair (PSBT_IN_NON_WITNESS_UTXO).
 pub(crate) type NonWitnessUtxoPair<'e> =
-    KeyValueEncoder<CompactSizeEncoder, ExactLenEncoder<'e, Transaction>>;
+    KeyValueEncoder<CompactSizeEncoder, TransactionEncoder<'e>>;
 /// Encoder for the witness-utxo key-value pair (PSBT_IN_WITNESS_UTXO).
 pub(crate) type WitnessUtxoPair<'e> =
     KeyValueEncoder<CompactSizeEncoder, <TxOut as PsbtEncode>::Encoder<'e>>;
 /// Encoder for the final-script-witness key-value pair (PSBT_IN_FINAL_SCRIPT_WITNESS).
 pub(crate) type FinalScriptWitnessPair<'e> =
-    KeyValueEncoder<CompactSizeEncoder, ExactLenEncoder<'e, Witness>>;
+    KeyValueEncoder<CompactSizeEncoder, WitnessEncoder<'e>>;
 /// Encoder for the proof-of-reserves commitment key-value pair (PSBT_IN_POR_COMMITMENT).
 pub(crate) type PorCommitmentPair<'e> =
     KeyValueEncoder<CompactSizeEncoder, <PorCommitment as PsbtEncode>::Encoder<'e>>;
