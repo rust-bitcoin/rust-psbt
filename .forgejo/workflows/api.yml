@@ -24,7 +24,7 @@ jobs:
           fetch-depth: 0
           # Minimize potential token leaks by not writing to disk.
           persist-credentials: false
-      - uses: https://git.rust-bitcoin.org/rust-bitcoin/rust-bitcoin-maintainer-tools/actions/setup-rbmt@0ce7152ca25bb7d7892b7d0128cc6b1be4630038
+      - uses: https://git.rust-bitcoin.org/rust-bitcoin/rust-bitcoin-maintainer-tools/actions/setup-rbmt@d2269341e37c3e92211486115aa157f29af43379
       - name: Check API
         id: api-diff
         continue-on-error: true
