@@ -15,12 +15,12 @@
 //! data relay.
 
 use alloc::collections::btree_map::{self, BTreeMap};
-use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Deref;
 
 use bitcoin::hashes::Hash as BitcoinHash;
 
+use super::Preimage;
 #[cfg(feature = "serde")]
 use crate::serde;
 
@@ -42,11 +42,11 @@ impl fmt::Display for PreimageMismatchError {
     }
 }
 
-/// A `BTreeMap<H, Vec<u8>>` that validates `H::hash(value) == key` on every insertion.
+/// A `BTreeMap<H, Preimage>` that validates `H::hash(value) == key` on every insertion.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PreimageMap<H: BitcoinHash> {
     /// The underlying map.
-    inner: BTreeMap<H, Vec<u8>>,
+    inner: BTreeMap<H, Preimage>,
 }
 
 impl<H: BitcoinHash + core::hash::Hash> core::hash::Hash for PreimageMap<H> {
@@ -63,8 +63,8 @@ impl<H: BitcoinHash> PreimageMap<H> {
     pub fn insert(
         &mut self,
         hash: H,
-        preimage: Vec<u8>,
-    ) -> Result<Option<Vec<u8>>, PreimageMismatchError> {
+        preimage: Preimage,
+    ) -> Result<Option<Preimage>, PreimageMismatchError> {
         let actual = <H as BitcoinHash>::hash(&preimage);
         if actual != hash {
             return Err(PreimageMismatchError {
@@ -77,19 +77,19 @@ impl<H: BitcoinHash> PreimageMap<H> {
 }
 
 impl<H: BitcoinHash> Deref for PreimageMap<H> {
-    type Target = BTreeMap<H, Vec<u8>>;
+    type Target = BTreeMap<H, Preimage>;
     fn deref(&self) -> &Self::Target { &self.inner }
 }
 
 impl<H: BitcoinHash> IntoIterator for PreimageMap<H> {
-    type Item = (H, Vec<u8>);
-    type IntoIter = btree_map::IntoIter<H, Vec<u8>>;
+    type Item = (H, Preimage);
+    type IntoIter = btree_map::IntoIter<H, Preimage>;
     fn into_iter(self) -> Self::IntoIter { self.inner.into_iter() }
 }
 
 impl<'a, H: BitcoinHash> IntoIterator for &'a PreimageMap<H> {
-    type Item = (&'a H, &'a Vec<u8>);
-    type IntoIter = btree_map::Iter<'a, H, Vec<u8>>;
+    type Item = (&'a H, &'a Preimage);
+    type IntoIter = btree_map::Iter<'a, H, Preimage>;
     fn into_iter(self) -> Self::IntoIter { self.inner.iter() }
 }
 
@@ -105,8 +105,8 @@ impl<H: BitcoinHash + fmt::Debug> fmt::Debug for PreimageMap<H> {
 impl<H: BitcoinHash + serde::Serialize + 'static> serde::Serialize for PreimageMap<H> {
     /// Serializes as inner delegating to psbt btreemap as sequence.
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use super::serde::btreemap_as_seq_byte_values;
-        btreemap_as_seq_byte_values::serialize(&self.inner, s)
+        use super::serde::btreemap_as_seq;
+        btreemap_as_seq::serialize(&self.inner, s)
     }
 }
 
@@ -117,9 +117,9 @@ where
 {
     /// Deserializes and validates that each preimage hashes to its key.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use super::serde::btreemap_as_seq_byte_values;
+        use super::serde::btreemap_as_seq;
 
-        let map: BTreeMap<H, Vec<u8>> = btreemap_as_seq_byte_values::deserialize(deserializer)?;
+        let map: BTreeMap<H, Preimage> = btreemap_as_seq::deserialize(deserializer)?;
         let mut pm = Self::new();
         for (hash, preimage) in map {
             pm.insert(hash, preimage).map_err(serde::de::Error::custom)?;
@@ -139,15 +139,15 @@ mod tests {
         let mut map = PreimageMap::<sha256::Hash>::new();
         let preimage = b"hello world";
         let hash = sha256::Hash::hash(preimage);
-        assert!(map.insert(hash, preimage.to_vec()).is_ok());
-        assert_eq!(map.get(&hash).unwrap(), preimage);
+        assert!(map.insert(hash, Preimage(preimage.to_vec())).is_ok());
+        assert_eq!(map.get(&hash).unwrap().as_ref(), preimage);
     }
 
     #[test]
     fn insert_mismatched_preimage() {
         let mut map = PreimageMap::<sha256::Hash>::new();
         let hash = sha256::Hash::hash(b"real preimage");
-        let result = map.insert(hash, b"wrong preimage".to_vec());
+        let result = map.insert(hash, Preimage(b"wrong preimage".to_vec()));
         assert!(result.is_err());
     }
 
@@ -156,7 +156,7 @@ mod tests {
         let mut map = PreimageMap::<sha256::Hash>::new();
         let preimage = b"test";
         let hash = sha256::Hash::hash(preimage);
-        map.insert(hash, preimage.to_vec()).unwrap();
+        map.insert(hash, Preimage(preimage.to_vec())).unwrap();
         let debug = alloc::format!("{:?}", map);
         assert!(debug.contains("[116, 101, 115, 116]"));
     }
@@ -166,11 +166,11 @@ mod tests {
         let mut map = PreimageMap::<sha256::Hash>::new();
         let preimage = b"hello";
         let hash = sha256::Hash::hash(preimage);
-        map.insert(hash, preimage.to_vec()).unwrap();
+        map.insert(hash, Preimage(preimage.to_vec())).unwrap();
 
         let mut found = false;
         for (h, p) in &map {
-            if *h == hash && p == preimage {
+            if *h == hash && p.as_ref() == preimage {
                 found = true;
             }
         }
@@ -183,10 +183,10 @@ mod tests {
         use std::collections::hash_map::DefaultHasher;
 
         let mut a = PreimageMap::<sha256::Hash>::new();
-        a.insert(sha256::Hash::hash(b"x"), b"x".to_vec()).unwrap();
+        a.insert(sha256::Hash::hash(b"x"), Preimage(b"x".to_vec())).unwrap();
 
         let mut b = PreimageMap::<sha256::Hash>::new();
-        b.insert(sha256::Hash::hash(b"y"), b"y".to_vec()).unwrap();
+        b.insert(sha256::Hash::hash(b"y"), Preimage(b"y".to_vec())).unwrap();
 
         let mut h = DefaultHasher::new();
         core::hash::Hash::hash(&a, &mut h);

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- **BREAKING**: wrap `Preimage`, `Proprietary`, and `Unknown` byte buffers in
+  domain specific newtypes for cleaner hex encoding definitions.
+
 ## [0.5.1] - 2026-12-17
 
 - `Signer::signing_set` no longer treats an authenticated P2TR input as

@@ -19,7 +19,8 @@ use psbt_v2::bitcoin::{
     Amount, Network, OutPoint, PrivateKey, PublicKey, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
 };
 use psbt_v2::{
-    CombineError, Creator, Input, Output, ProprietaryKey, Psbt, PsbtSighashType, Updater,
+    CombineError, Creator, Input, Output, Preimage, Proprietary, ProprietaryKey, Psbt,
+    PsbtSighashType, Updater,
 };
 
 /// A funded P2WPKH input worth 10,000 sats.
@@ -240,40 +241,47 @@ fn update_adds_preimage_maps() {
         .update(|mut draft| {
             draft.inputs[0]
                 .ripemd160_preimages
-                .insert(ripemd160::Hash::hash(&ripemd160_preimage), ripemd160_preimage.clone())
+                .insert(
+                    ripemd160::Hash::hash(&ripemd160_preimage),
+                    Preimage(ripemd160_preimage.clone()),
+                )
                 .unwrap();
             draft.inputs[0]
                 .sha256_preimages
-                .insert(sha256::Hash::hash(&sha256_preimage), sha256_preimage.clone())
+                .insert(sha256::Hash::hash(&sha256_preimage), Preimage(sha256_preimage.clone()))
                 .unwrap();
             draft.inputs[0]
                 .hash160_preimages
-                .insert(hash160::Hash::hash(&hash160_preimage), hash160_preimage.clone())
+                .insert(hash160::Hash::hash(&hash160_preimage), Preimage(hash160_preimage.clone()))
                 .unwrap();
             draft.inputs[0]
                 .hash256_preimages
-                .insert(sha256d::Hash::hash(&hash256_preimage), hash256_preimage.clone())
+                .insert(sha256d::Hash::hash(&hash256_preimage), Preimage(hash256_preimage.clone()))
                 .unwrap();
             draft
         })
         .unwrap()
         .psbt();
 
+    let ripemd_expected = Preimage(ripemd160_preimage.clone());
     assert_eq!(
         psbt.inputs[0].ripemd160_preimages.get(&ripemd160::Hash::hash(&ripemd160_preimage)),
-        Some(&ripemd160_preimage)
+        Some(&ripemd_expected)
     );
+    let sha256_expected = Preimage(sha256_preimage.clone());
     assert_eq!(
         psbt.inputs[0].sha256_preimages.get(&sha256::Hash::hash(&sha256_preimage)),
-        Some(&sha256_preimage)
+        Some(&sha256_expected)
     );
+    let hash160_expected = Preimage(hash160_preimage.clone());
     assert_eq!(
         psbt.inputs[0].hash160_preimages.get(&hash160::Hash::hash(&hash160_preimage)),
-        Some(&hash160_preimage)
+        Some(&hash160_expected)
     );
+    let hash256_expected = Preimage(hash256_preimage.clone());
     assert_eq!(
         psbt.inputs[0].hash256_preimages.get(&sha256d::Hash::hash(&hash256_preimage)),
-        Some(&hash256_preimage)
+        Some(&hash256_expected)
     );
 }
 
@@ -420,18 +428,18 @@ fn update_adds_global_xpubs_and_proprietaries() {
     let psbt = updater
         .update(|mut draft| {
             draft.global.xpubs.insert(xpub, KeySource::default());
-            draft.global.proprietaries.insert(proprietary.clone(), vec![0x42]);
-            draft.inputs[0].proprietaries.insert(proprietary.clone(), vec![0x43]);
-            draft.outputs[0].proprietaries.insert(proprietary.clone(), vec![0x44]);
+            draft.global.proprietaries.insert(proprietary.clone(), Proprietary(vec![0x42]));
+            draft.inputs[0].proprietaries.insert(proprietary.clone(), Proprietary(vec![0x43]));
+            draft.outputs[0].proprietaries.insert(proprietary.clone(), Proprietary(vec![0x44]));
             draft
         })
         .unwrap()
         .psbt();
 
     assert_eq!(psbt.global.xpubs.get(&xpub), Some(&KeySource::default()));
-    assert_eq!(psbt.global.proprietaries.get(&proprietary), Some(&vec![0x42]));
-    assert_eq!(psbt.inputs[0].proprietaries.get(&proprietary), Some(&vec![0x43]));
-    assert_eq!(psbt.outputs[0].proprietaries.get(&proprietary), Some(&vec![0x44]));
+    assert_eq!(psbt.global.proprietaries.get(&proprietary), Some(&Proprietary(vec![0x42])));
+    assert_eq!(psbt.inputs[0].proprietaries.get(&proprietary), Some(&Proprietary(vec![0x43])));
+    assert_eq!(psbt.outputs[0].proprietaries.get(&proprietary), Some(&Proprietary(vec![0x44])));
 }
 
 /// A sequence change is rejected while any input carries signature data, including a change to a

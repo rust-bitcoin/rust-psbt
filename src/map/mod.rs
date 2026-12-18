@@ -74,8 +74,9 @@ pub mod v0;
 pub mod vout;
 use alloc::collections::{btree_map, BTreeMap};
 use alloc::vec::Vec;
-use core::convert::TryFrom;
+use core::convert::{AsRef, TryFrom};
 use core::fmt;
+use core::ops::Deref;
 
 use bitcoin::hex::DisplayHex;
 use bitcoin::key::XOnlyPublicKey;
@@ -186,6 +187,87 @@ impl fmt::Display for InvalidProprietaryKeyError {
     }
 }
 
+/// Value of an unknown PSBT key-value pair.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Unknown(pub Vec<u8>);
+
+impl Deref for Unknown {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { &self.0 }
+}
+
+impl AsRef<[u8]> for Unknown {
+    fn as_ref(&self) -> &[u8] { &self.0 }
+}
+
+#[cfg(feature = "serde")]
+impl crate::serde::Serialize for Unknown {
+    fn serialize<S: crate::serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        crate::map::serde::hex_bytes::serialize(&self.0, s)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> crate::serde::Deserialize<'de> for Unknown {
+    fn deserialize<D: crate::serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::map::serde::hex_bytes::deserialize(d).map(Unknown)
+    }
+}
+
+/// Value of a proprietary PSBT key-value pair.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Proprietary(pub Vec<u8>);
+
+impl Deref for Proprietary {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { &self.0 }
+}
+
+impl AsRef<[u8]> for Proprietary {
+    fn as_ref(&self) -> &[u8] { &self.0 }
+}
+
+#[cfg(feature = "serde")]
+impl crate::serde::Serialize for Proprietary {
+    fn serialize<S: crate::serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        crate::map::serde::hex_bytes::serialize(&self.0, s)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> crate::serde::Deserialize<'de> for Proprietary {
+    fn deserialize<D: crate::serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::map::serde::hex_bytes::deserialize(d).map(Proprietary)
+    }
+}
+
+/// Value of a preimage in a PSBT key-value pair.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Preimage(pub Vec<u8>);
+
+impl Deref for Preimage {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { &self.0 }
+}
+
+impl AsRef<[u8]> for Preimage {
+    fn as_ref(&self) -> &[u8] { &self.0 }
+}
+
+#[cfg(feature = "serde")]
+impl crate::serde::Serialize for Preimage {
+    fn serialize<S: crate::serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        crate::map::serde::hex_bytes::serialize(&self.0, s)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> crate::serde::Deserialize<'de> for Preimage {
+    fn deserialize<D: crate::serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::map::serde::hex_bytes::deserialize(d).map(Preimage)
+    }
+}
+
 #[cfg(feature = "std")]
 impl std::error::Error for InvalidProprietaryKeyError {}
 
@@ -244,7 +326,7 @@ bitcoin_consensus_encoding::encoder_newtype_exact! {
 
 /// Iterator yielding proprietary key-value pair encoders.
 pub(crate) struct ProprietaryKeyValueIter<'e>(
-    pub(crate) btree_map::Iter<'e, ProprietaryKey, Vec<u8>>,
+    pub(crate) btree_map::Iter<'e, ProprietaryKey, Proprietary>,
 );
 
 impl<'e> Iterator for ProprietaryKeyValueIter<'e> {
@@ -330,11 +412,11 @@ pub(crate) trait UnknownKey {
 
 /// Iterator over unknown key-value entries, yielding encoders.
 pub(crate) struct UnknownKeyValueIter<'e, K: UnknownKey> {
-    iter: btree_map::Iter<'e, K, Vec<u8>>,
+    iter: btree_map::Iter<'e, K, Unknown>,
 }
 
 impl<'e, K: UnknownKey> UnknownKeyValueIter<'e, K> {
-    pub(crate) fn new(map: &'e BTreeMap<K, Vec<u8>>) -> Self { Self { iter: map.iter() } }
+    pub(crate) fn new(map: &'e BTreeMap<K, Unknown>) -> Self { Self { iter: map.iter() } }
 }
 
 impl<'e, K: UnknownKey> Iterator for UnknownKeyValueIter<'e, K> {
@@ -555,5 +637,17 @@ mod tests {
         for uk in &[ik.key_data(), ok.key_data(), gk.key_data()] {
             assert_eq!(*uk, &[0xde, 0xad, 0xbe, 0xef][..]);
         }
+    }
+
+    #[test]
+    fn unknown_as_ref_returns_inner_bytes() {
+        let val = Unknown(vec![0x01, 0x02, 0x03]);
+        assert_eq!(val.as_ref(), &[0x01, 0x02, 0x03][..]);
+    }
+
+    #[test]
+    fn proprietary_as_ref_returns_inner_bytes() {
+        let val = Proprietary(vec![0xaa, 0xbb]);
+        assert_eq!(val.as_ref(), &[0xaa, 0xbb][..]);
     }
 }

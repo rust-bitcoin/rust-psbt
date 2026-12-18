@@ -191,7 +191,7 @@ impl<T: PsbtDecode> Decoder for ValueDecoder<T> {
 /// `btree_map::Iter`); the yielded items implement [`ExactSizeEncoder`] when
 /// both key and value encoders do.
 ///
-/// For maps whose values are raw byte slices (`Vec<u8>` preimage maps), use
+/// For maps whose values are byte slices (e.g. preimage maps), use
 /// [`BytesKeyValueIter`] instead.
 pub(crate) struct KeyValueIter<I, const TYPE: u64> {
     iter: I,

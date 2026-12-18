@@ -22,8 +22,8 @@ use super::super::output::{
 #[cfg(feature = "silent-payments")]
 use super::super::output::{SpV0InfoPair, SpV0LabelPair};
 use super::super::{
-    Key, KeyDecoder, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair, SeparatorEncoder,
-    TapInternalKeyPair, UnknownKeyValueIter,
+    Key, KeyDecoder, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair,
+    SeparatorEncoder, TapInternalKeyPair, Unknown, UnknownKeyValueIter,
 };
 #[cfg(all(test, feature = "silent-payments"))]
 use crate::consts::PSBT_OUT_SP_V0_INFO;
@@ -399,8 +399,8 @@ pub(crate) struct OutputV0 {
     pub(crate) sp_v0_info: Option<SpV0Info>,
     #[cfg(feature = "silent-payments")]
     pub(crate) sp_v0_label: Option<u32>,
-    pub(crate) proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    pub(crate) unknowns: BTreeMap<OutputUnknownKey, Vec<u8>>,
+    pub(crate) proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    pub(crate) unknowns: BTreeMap<OutputUnknownKey, Unknown>,
 }
 
 impl OutputV0 {
@@ -447,8 +447,8 @@ pub(crate) struct OutputMapDecoder {
     sp_v0_info: Option<SpV0Info>,
     #[cfg(feature = "silent-payments")]
     sp_v0_label: Option<u32>,
-    proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    unknowns: BTreeMap<OutputUnknownKey, Vec<u8>>,
+    proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    unknowns: BTreeMap<OutputUnknownKey, Unknown>,
 }
 
 impl Decoder for OutputMapDecoder {
@@ -598,7 +598,7 @@ impl Decoder for OutputMapDecoder {
                     if self.proprietaries.contains_key(&prop_key) {
                         return Err(OutputDecodeError::DuplicateKey(prop_key.to_key()));
                     }
-                    self.proprietaries.insert(prop_key, value);
+                    self.proprietaries.insert(prop_key, Proprietary(value));
                     self.stage = OutputStage::DecodingSeparator;
                 }
                 OutputStage::DecodingUnknown { key, decoder } => {
@@ -606,7 +606,7 @@ impl Decoder for OutputMapDecoder {
                     if self.unknowns.contains_key(&key) {
                         return Err(OutputDecodeError::DuplicateKey(key.into_key()));
                     }
-                    self.unknowns.insert(key, value);
+                    self.unknowns.insert(key, Unknown(value));
                     self.stage = OutputStage::DecodingSeparator;
                 }
                 #[cfg(feature = "silent-payments")]

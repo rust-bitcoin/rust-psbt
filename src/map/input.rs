@@ -43,8 +43,8 @@ use super::preimage_map::PreimageMap;
 use super::required_height_lock_time::RequiredHeightLockTime;
 use super::vout::{Vout, VoutEncoder};
 use super::{
-    Key, KeyDecoder, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair, SeparatorEncoder,
-    TapInternalKeyPair, UnknownKey, UnknownKeyValueIter,
+    Key, KeyDecoder, Preimage, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair,
+    SeparatorEncoder, TapInternalKeyPair, Unknown, UnknownKey, UnknownKeyValueIter,
 };
 use crate::consts::{
     PSBT_IN_BIP32_DERIVATION, PSBT_IN_FINAL_SCRIPTSIG, PSBT_IN_FINAL_SCRIPTWITNESS,
@@ -271,11 +271,11 @@ pub struct Input {
     #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
     pub sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
     /// Proprietary key-value pairs for this input.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
+    pub proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     /// Unknown key-value pairs for this input.
-    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq_byte_values"))]
-    pub unknowns: BTreeMap<InputUnknownKey, Vec<u8>>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::map::serde::btreemap_as_seq"))]
+    pub unknowns: BTreeMap<InputUnknownKey, Unknown>,
 }
 
 impl Input {
@@ -1061,8 +1061,8 @@ pub struct InputDecoder {
     sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
     #[cfg(feature = "silent-payments")]
     sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
-    proprietaries: BTreeMap<ProprietaryKey, Vec<u8>>,
-    unknowns: BTreeMap<InputUnknownKey, Vec<u8>>,
+    proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
+    unknowns: BTreeMap<InputUnknownKey, Unknown>,
 }
 
 #[derive(Debug, Default)]
@@ -1678,7 +1678,7 @@ impl Decoder for InputDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.ripemd160_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
@@ -1690,7 +1690,7 @@ impl Decoder for InputDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.sha256_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
@@ -1702,7 +1702,7 @@ impl Decoder for InputDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.hash160_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
@@ -1714,7 +1714,7 @@ impl Decoder for InputDecoder {
                         return Err(InputDecodeError::DuplicateKey(key));
                     }
                     self.hash256_preimages
-                        .insert(hash, value)
+                        .insert(hash, Preimage(value))
                         .map_err(InputDecodeError::PreimageMismatch)?;
                     self.stage = DecoderStage::DecodingSeparator;
                 }
@@ -1774,7 +1774,7 @@ impl Decoder for InputDecoder {
                     })?;
                     match self.proprietaries.entry(pk) {
                         btree_map::Entry::Vacant(e) => {
-                            e.insert(value);
+                            e.insert(Proprietary(value));
                         }
                         btree_map::Entry::Occupied(_) =>
                             return Err(InputDecodeError::DuplicateKey(key)),
@@ -1786,7 +1786,7 @@ impl Decoder for InputDecoder {
                     if self.unknowns.contains_key(&key) {
                         return Err(InputDecodeError::DuplicateKey(key.into_key()));
                     }
-                    self.unknowns.insert(key, value);
+                    self.unknowns.insert(key, Unknown(value));
                     self.stage = DecoderStage::DecodingSeparator;
                 }
                 #[cfg(feature = "silent-payments")]
@@ -2502,16 +2502,16 @@ pub(crate) type SighashPair<'e> =
     KeyValueEncoder<CompactSizeEncoder, <PsbtSighashType as PsbtEncode>::Encoder<'e>>;
 /// Iterator yielding ripemd-160 pre-image entries (PSBT_IN_RIPEMD160).
 pub(crate) type Ripemd160Iter<'e> =
-    BytesKeyValueIter<btree_map::Iter<'e, ripemd160::Hash, Vec<u8>>, PSBT_IN_RIPEMD160>;
+    BytesKeyValueIter<btree_map::Iter<'e, ripemd160::Hash, Preimage>, PSBT_IN_RIPEMD160>;
 /// Iterator yielding hash-160 pre-image entries (PSBT_IN_HASH160).
 pub(crate) type Hash160Iter<'e> =
-    BytesKeyValueIter<btree_map::Iter<'e, hash160::Hash, Vec<u8>>, PSBT_IN_HASH160>;
+    BytesKeyValueIter<btree_map::Iter<'e, hash160::Hash, Preimage>, PSBT_IN_HASH160>;
 /// Iterator yielding sha-256 pre-image entries (PSBT_IN_SHA256).
 pub(crate) type Sha256Iter<'e> =
-    BytesKeyValueIter<btree_map::Iter<'e, sha256::Hash, Vec<u8>>, PSBT_IN_SHA256>;
+    BytesKeyValueIter<btree_map::Iter<'e, sha256::Hash, Preimage>, PSBT_IN_SHA256>;
 /// Iterator yielding double-sha-256 pre-image entries (PSBT_IN_HASH256).
 pub(crate) type Hash256Iter<'e> =
-    BytesKeyValueIter<btree_map::Iter<'e, sha256d::Hash, Vec<u8>>, PSBT_IN_HASH256>;
+    BytesKeyValueIter<btree_map::Iter<'e, sha256d::Hash, Preimage>, PSBT_IN_HASH256>;
 /// Iterator yielding partial-signature entries (PSBT_IN_PARTIAL_SIG).
 pub(crate) type PartialSigIter<'e> =
     KeyValueIter<btree_map::Iter<'e, PublicKey, bitcoin::ecdsa::Signature>, PSBT_IN_PARTIAL_SIG>;
@@ -2705,7 +2705,7 @@ mod test {
         b.sequence = Some(Sequence::from_consensus(10));
         b.unknowns.insert(
             InputUnknownKey::new(Key { type_value: 0x7F, key: vec![0xaa] }).unwrap(),
-            vec![0xbb],
+            Unknown(vec![0xbb]),
         );
 
         a.combine(b).expect("combining into a finalized input fills missing fields");
@@ -2731,7 +2731,7 @@ mod test {
         b.final_script_witness = Some(Witness::from_slice(&[vec![0x01]]));
         b.unknowns.insert(
             InputUnknownKey::new(Key { type_value: 0x7F, key: vec![0xaa] }).unwrap(),
-            vec![0xbb],
+            Unknown(vec![0xbb]),
         );
 
         a.combine(b).expect("finalized other merges into unfinalized self via fill-in");
@@ -2866,11 +2866,11 @@ mod test {
         });
         input.proprietaries.insert(
             ProprietaryKey { prefix: b"test".to_vec(), subtype: 0, key: vec![0x01] },
-            vec![0x02],
+            Proprietary(vec![0x02]),
         );
         input.unknowns.insert(
             InputUnknownKey::new(Key { type_value: 0x7f, key: vec![0x03] }).unwrap(),
-            vec![0x04],
+            Unknown(vec![0x04]),
         );
 
         let finalized =
@@ -3167,22 +3167,22 @@ mod test {
         let ripemd_preimage = vec![0x42; 32];
         input
             .ripemd160_preimages
-            .insert(ripemd160::Hash::hash(&ripemd_preimage), ripemd_preimage)
+            .insert(ripemd160::Hash::hash(&ripemd_preimage), Preimage(ripemd_preimage))
             .unwrap();
         let sha256_preimage = vec![0x43; 32];
         input
             .sha256_preimages
-            .insert(sha256::Hash::hash(&sha256_preimage), sha256_preimage)
+            .insert(sha256::Hash::hash(&sha256_preimage), Preimage(sha256_preimage))
             .unwrap();
         let hash160_preimage = vec![0x44; 20];
         input
             .hash160_preimages
-            .insert(hash160::Hash::hash(&hash160_preimage), hash160_preimage)
+            .insert(hash160::Hash::hash(&hash160_preimage), Preimage(hash160_preimage))
             .unwrap();
         let hash256_preimage = vec![0x45; 32];
         input
             .hash256_preimages
-            .insert(sha256d::Hash::hash(&hash256_preimage), hash256_preimage)
+            .insert(sha256d::Hash::hash(&hash256_preimage), Preimage(hash256_preimage))
             .unwrap();
 
         let leaf = TapLeafHash::from_slice(&[12u8; 32]).unwrap();
@@ -3209,7 +3209,7 @@ mod test {
                 subtype: 42,
                 key: vec![0xbe, 0xef],
             },
-            vec![0x01, 0x02],
+            Proprietary(vec![0x01, 0x02]),
         );
 
         let encoded = crate::encoding::encode_to_vec(&input);

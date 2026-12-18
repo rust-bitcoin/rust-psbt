@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
 
 use crate::bitcoin::hashes::{hash160, sha256d, Hash};
 use crate::bitcoin::key::XOnlyPublicKey;
@@ -105,30 +104,30 @@ impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for InputSatisfier<'_> {
     }
 
     fn lookup_hash160(&self, h: &Pk::Hash160) -> Option<Preimage32> {
-        self.input.hash160_preimages.get(&Pk::to_hash160(h)).and_then(try_vec_as_preimage32)
+        self.input.hash160_preimages.get(&Pk::to_hash160(h)).and_then(try_as_preimage32)
     }
 
     fn lookup_sha256(&self, h: &Pk::Sha256) -> Option<Preimage32> {
-        self.input.sha256_preimages.get(&Pk::to_sha256(h)).and_then(try_vec_as_preimage32)
+        self.input.sha256_preimages.get(&Pk::to_sha256(h)).and_then(try_as_preimage32)
     }
 
     fn lookup_hash256(&self, h: &Pk::Hash256) -> Option<Preimage32> {
         self.input
             .hash256_preimages
             .get(&sha256d::Hash::from_byte_array(Pk::to_hash256(h).to_byte_array())) // upstream psbt operates on hash256
-            .and_then(try_vec_as_preimage32)
+            .and_then(try_as_preimage32)
     }
 
     fn lookup_ripemd160(&self, h: &Pk::Ripemd160) -> Option<Preimage32> {
-        self.input.ripemd160_preimages.get(&Pk::to_ripemd160(h)).and_then(try_vec_as_preimage32)
+        self.input.ripemd160_preimages.get(&Pk::to_ripemd160(h)).and_then(try_as_preimage32)
     }
 }
 
-#[allow(clippy::ptr_arg)] // We don't control the function signature this is used in.
-fn try_vec_as_preimage32(vec: &Vec<u8>) -> Option<Preimage32> {
-    if vec.len() == 32 {
+fn try_as_preimage32(bytes: impl AsRef<[u8]>) -> Option<Preimage32> {
+    let slice = bytes.as_ref();
+    if slice.len() == 32 {
         let mut arr = [0u8; 32];
-        arr.copy_from_slice(vec);
+        arr.copy_from_slice(slice);
         Some(arr)
     } else {
         None
@@ -148,6 +147,7 @@ mod tests {
         self, absolute, ecdsa, secp256k1, OutPoint, PublicKey, ScriptBuf, Sequence,
     };
     use crate::map::input::Input;
+    use crate::map::Preimage;
     use crate::miniscript::{hash256, SigType};
 
     type Pk = bitcoin::PublicKey;
@@ -212,10 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn try_vec_as_preimage32_rejects_wrong_length() {
-        assert!(try_vec_as_preimage32(&vec![0x42u8; 32]).is_some());
-        assert_eq!(try_vec_as_preimage32(&vec![0x42u8; 31]), None);
-        assert_eq!(try_vec_as_preimage32(&vec![0x42u8; 33]), None);
+    fn try_as_preimage32_rejects_wrong_length() {
+        assert!(try_as_preimage32(vec![0x42u8; 32]).is_some());
+        assert_eq!(try_as_preimage32(vec![0x42u8; 31]), None);
+        assert_eq!(try_as_preimage32(vec![0x42u8; 33]), None);
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
         let preimage = [0x42u8; 32];
         let hash = hash160::Hash::hash(&preimage);
         let mut input = Input::new(&OutPoint::null());
-        input.hash160_preimages.insert(hash, preimage.to_vec()).unwrap();
+        input.hash160_preimages.insert(hash, Preimage(preimage.to_vec())).unwrap();
         let sat = InputSatisfier {
             input: &input,
             lock_time: absolute::LockTime::ZERO,
@@ -355,7 +355,7 @@ mod tests {
         let preimage = [0x42u8; 32];
         let hash = sha256::Hash::hash(&preimage);
         let mut input = Input::new(&OutPoint::null());
-        input.sha256_preimages.insert(hash, preimage.to_vec()).unwrap();
+        input.sha256_preimages.insert(hash, Preimage(preimage.to_vec())).unwrap();
         let sat = InputSatisfier {
             input: &input,
             lock_time: absolute::LockTime::ZERO,
@@ -370,7 +370,7 @@ mod tests {
         let sha256d_hash = sha256d::Hash::hash(&preimage);
         let hash = hash256::Hash::from_raw_hash(sha256d_hash);
         let mut input = Input::new(&OutPoint::null());
-        input.hash256_preimages.insert(sha256d_hash, preimage.to_vec()).unwrap();
+        input.hash256_preimages.insert(sha256d_hash, Preimage(preimage.to_vec())).unwrap();
         let sat = InputSatisfier {
             input: &input,
             lock_time: absolute::LockTime::ZERO,
@@ -384,7 +384,7 @@ mod tests {
         let preimage = [0x42u8; 32];
         let hash = ripemd160::Hash::hash(&preimage);
         let mut input = Input::new(&OutPoint::null());
-        input.ripemd160_preimages.insert(hash, preimage.to_vec()).unwrap();
+        input.ripemd160_preimages.insert(hash, Preimage(preimage.to_vec())).unwrap();
         let sat = InputSatisfier {
             input: &input,
             lock_time: absolute::LockTime::ZERO,

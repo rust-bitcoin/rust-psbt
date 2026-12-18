@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Serde helpers for PSBT map types.
+//! Serde helpers for PSBT global, input, and output map types.
 //!
 //! Helpers favor safety over user readability. All deserializers reject
 //! duplicate keys, matching the protocol decoders. Helpers always serialize
 //! key-value pairs as sequences because some formats (JSON) require string map
 //! keys and many PSBT types use non-string keys.
-//!
-//! Use [`btreemap_as_seq_byte_values`] when values are `Vec<u8>` so that bytes
-//! are hex-encoded in human-readable output; use [`btreemap_as_seq`] for all
-//! other value types.
 
 use crate::serde;
 
@@ -74,78 +70,6 @@ pub mod btreemap_as_seq {
             ) -> Result<Self::Value, A::Error> {
                 let mut ret = BTreeMap::new();
                 while let Some((key, value)) = a.next_element()? {
-                    if ret.insert(key, value).is_some() {
-                        return Err(crate::serde::de::Error::custom("duplicate key"));
-                    }
-                }
-                Ok(ret)
-            }
-        }
-
-        d.deserialize_seq(Visitor(PhantomData))
-    }
-}
-
-pub mod btreemap_as_seq_byte_values {
-    //! Serializes `BTreeMap<K, Vec<u8>>` as a sequence of key-value pairs
-    //! with byte values hex-encoded for human-readable formats.
-    use alloc::collections::BTreeMap;
-    use alloc::vec::Vec;
-
-    /// A custom key-value pair type that deserializes the bytes via `hex_bytes`.
-    #[derive(Debug, Deserialize)]
-    struct OwnedPair<T>(
-        T,
-        #[serde(deserialize_with = "crate::map::serde::hex_bytes::deserialize")] Vec<u8>,
-    );
-
-    /// A custom key-value pair type that serializes the bytes via `hex_bytes`.
-    #[derive(Debug, Serialize)]
-    struct BorrowedPair<'a, T: 'static>(
-        &'a T,
-        #[serde(serialize_with = "crate::map::serde::hex_bytes::serialize")] &'a [u8],
-    );
-
-    /// Serde `serialize_with` entry point.
-    pub fn serialize<S, T>(v: &BTreeMap<T, Vec<u8>>, s: S) -> Result<S::Ok, S::Error>
-    where
-        S: crate::serde::Serializer,
-        T: crate::serde::Serialize + core::hash::Hash + Eq + Ord + 'static,
-    {
-        use crate::serde::ser::SerializeSeq;
-
-        let mut seq = s.serialize_seq(Some(v.len()))?;
-        for (key, value) in v.iter() {
-            seq.serialize_element(&BorrowedPair(key, value))?;
-        }
-        seq.end()
-    }
-
-    /// Serde `deserialize_with` entry point.
-    pub fn deserialize<'de, D, T>(d: D) -> Result<BTreeMap<T, Vec<u8>>, D::Error>
-    where
-        D: crate::serde::Deserializer<'de>,
-        T: crate::serde::Deserialize<'de> + core::hash::Hash + Eq + Ord,
-    {
-        use core::marker::PhantomData;
-
-        struct Visitor<T>(PhantomData<T>);
-        impl<'de, T> crate::serde::de::Visitor<'de> for Visitor<T>
-        where
-            T: crate::serde::Deserialize<'de> + core::hash::Hash + Eq + Ord,
-        {
-            type Value = BTreeMap<T, Vec<u8>>;
-
-            fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-                write!(f, "a sequence of pairs")
-            }
-
-            fn visit_seq<A: crate::serde::de::SeqAccess<'de>>(
-                self,
-                mut a: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut ret = BTreeMap::new();
-                while let Option::Some(OwnedPair(key, value)) = a.next_element()? {
                     if ret.insert(key, value).is_some() {
                         return Err(crate::serde::de::Error::custom("duplicate key"));
                     }
@@ -224,11 +148,7 @@ pub mod hex_bytes {
 mod tests {
     use alloc::collections::BTreeMap;
     use alloc::string::{String, ToString};
-    use alloc::vec::Vec;
-
-    /// Routes serialize and deserialize through `btreemap_as_seq_byte_values`.
-    #[derive(Debug, Clone, PartialEq, Eq, crate::serde::Serialize, crate::serde::Deserialize)]
-    struct ByteMap(#[serde(with = "super::btreemap_as_seq_byte_values")] BTreeMap<String, Vec<u8>>);
+    use alloc::vec;
 
     /// Routes serialize and deserialize through `btreemap_as_seq`.
     #[derive(Debug, Clone, PartialEq, Eq, crate::serde::Serialize, crate::serde::Deserialize)]
@@ -279,50 +199,22 @@ mod tests {
         assert_eq!(decoded, map);
     }
 
+    /// Binary round-trip for the non-human-readable branch of [`hex_bytes`].
     #[test]
-    fn btreemap_as_seq_byte_values_deserialize() {
-        let json = r#"[["aa", "bb"], ["cc", "dd"]]"#;
-        let ByteMap(map) = serde_json::from_str(json).unwrap();
-        assert_eq!(map.get("aa").unwrap(), b"\xbb");
-        assert_eq!(map.get("cc").unwrap(), b"\xdd");
-        assert_eq!(map.len(), 2);
-    }
+    fn newtypes_binary_round_trip() {
+        let unknown = crate::map::Unknown(vec![0x01, 0x02, 0x03]);
+        let bytes = postcard::to_allocvec(&unknown).unwrap();
+        let decoded: crate::map::Unknown = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, unknown);
 
-    #[test]
-    fn btreemap_as_seq_byte_values_rejects_duplicate_keys() {
-        let json = r#"[["aa", "bb"], ["aa", "cc"]]"#;
-        let err = serde_json::from_str::<ByteMap>(json).unwrap_err();
-        assert!(err.to_string().contains("duplicate key"));
-    }
+        let proprietary = crate::map::Proprietary(vec![0xaa, 0xbb]);
+        let bytes = postcard::to_allocvec(&proprietary).unwrap();
+        let decoded: crate::map::Proprietary = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, proprietary);
 
-    #[test]
-    fn btreemap_as_seq_byte_values_expecting_on_type_error() {
-        for bad_json in [r#""not a seq""#, "42", "true"] {
-            let err = serde_json::from_str::<ByteMap>(bad_json).unwrap_err();
-            let msg = err.to_string();
-            assert!(msg.contains("a sequence of pairs"), "input {bad_json:?} gave: {msg}",);
-        }
-    }
-
-    #[test]
-    fn btreemap_as_seq_byte_values_json_round_trip() {
-        let map: BTreeMap<String, Vec<u8>> =
-            [("a".into(), b"\xbb".to_vec()), ("b".into(), b"\xdd".to_vec())].into();
-        let original = ByteMap(map.clone());
-
-        let json = serde_json::to_string(&original).unwrap();
-        let ByteMap(decoded) = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded, map);
-    }
-
-    #[test]
-    fn btreemap_as_seq_byte_values_binary_round_trip() {
-        let map: BTreeMap<String, Vec<u8>> =
-            [("a".into(), b"\xbb".to_vec()), ("b".into(), b"\xdd".to_vec())].into();
-        let original = ByteMap(map.clone());
-
-        let bytes = postcard::to_allocvec(&original).unwrap();
-        let ByteMap(decoded) = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(decoded, map);
+        let preimage = crate::map::Preimage(vec![0xdd; 8]);
+        let bytes = postcard::to_allocvec(&preimage).unwrap();
+        let decoded: crate::map::Preimage = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, preimage);
     }
 }
