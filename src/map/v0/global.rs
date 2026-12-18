@@ -26,6 +26,8 @@ use crate::consts::{
     PSBT_GLOBAL_PROPRIETARY, PSBT_GLOBAL_TX_MODIFIABLE, PSBT_GLOBAL_TX_VERSION,
     PSBT_GLOBAL_VERSION, PSBT_GLOBAL_XPUB,
 };
+#[cfg(all(test, feature = "silent-payments"))]
+use crate::consts::{PSBT_GLOBAL_SP_DLEQ, PSBT_GLOBAL_SP_ECDH_SHARE};
 use crate::consts::{PSBT_GLOBAL_UNSIGNED_TX, PSBT_SEPARATOR};
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::map::error::{GlobalDecodeError, KeyDecodeError, XpubDecodeError};
@@ -560,12 +562,20 @@ mod tests {
             PSBT_GLOBAL_INPUT_COUNT,
             PSBT_GLOBAL_OUTPUT_COUNT,
             PSBT_GLOBAL_TX_MODIFIABLE,
+            #[cfg(feature = "silent-payments")]
+            PSBT_GLOBAL_SP_ECDH_SHARE,
+            #[cfg(feature = "silent-payments")]
+            PSBT_GLOBAL_SP_DLEQ,
         ];
         for &type_value in excluded {
             let key = Key { type_value, key: alloc::vec![] };
             let err = Stage::from_key(key).unwrap_err();
             assert!(
-                matches!(err, GlobalDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { .. })),
+                matches!(
+                    err,
+                    GlobalDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { key_type_value })
+                        if key_type_value == type_value
+                ),
                 "type {type_value:#04x} should be rejected with ExcludedKey, got {err:?}"
             );
         }

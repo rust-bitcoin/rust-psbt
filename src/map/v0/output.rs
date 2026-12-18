@@ -30,6 +30,8 @@ use crate::consts::{
     PSBT_OUT_REDEEM_SCRIPT, PSBT_OUT_TAP_INTERNAL_KEY, PSBT_OUT_TAP_TREE, PSBT_OUT_WITNESS_SCRIPT,
     PSBT_SEPARATOR,
 };
+#[cfg(all(test, feature = "silent-payments"))]
+use crate::consts::{PSBT_OUT_SP_V0_INFO, PSBT_OUT_SP_V0_LABEL};
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::encoding::codecs::TapTreeDecoder;
 use crate::encoding::PsbtEncode;
@@ -560,11 +562,23 @@ mod tests {
 
     #[test]
     fn v0_rejects_v2_only_output_keys() {
-        for &type_value in &[PSBT_OUT_AMOUNT, PSBT_OUT_SCRIPT] {
+        let excluded: &[u64] = &[
+            PSBT_OUT_AMOUNT,
+            PSBT_OUT_SCRIPT,
+            #[cfg(feature = "silent-payments")]
+            PSBT_OUT_SP_V0_INFO,
+            #[cfg(feature = "silent-payments")]
+            PSBT_OUT_SP_V0_LABEL,
+        ];
+        for &type_value in excluded {
             let key = Key { type_value, key: vec![] };
             let err = OutputStage::from_key(key).unwrap_err();
             assert!(
-                matches!(err, OutputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { .. })),
+                matches!(
+                    err,
+                    OutputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { key_type_value })
+                        if key_type_value == type_value
+                ),
                 "type {type_value:#04x} should be rejected with ExcludedKey, got {err:?}"
             );
         }

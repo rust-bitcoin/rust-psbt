@@ -39,8 +39,12 @@ use crate::consts::{
 // Re-exported for tests; from_key uses InputKeyType enum.
 #[cfg(test)]
 use crate::consts::{
-    PSBT_IN_HASH160, PSBT_IN_HASH256, PSBT_IN_PROPRIETARY, PSBT_IN_RIPEMD160, PSBT_IN_SHA256,
+    PSBT_IN_HASH160, PSBT_IN_HASH256, PSBT_IN_OUTPUT_INDEX, PSBT_IN_PREVIOUS_TXID,
+    PSBT_IN_PROPRIETARY, PSBT_IN_REQUIRED_HEIGHT_LOCKTIME, PSBT_IN_REQUIRED_TIME_LOCKTIME,
+    PSBT_IN_RIPEMD160, PSBT_IN_SEQUENCE, PSBT_IN_SHA256,
 };
+#[cfg(all(test, feature = "silent-payments"))]
+use crate::consts::{PSBT_IN_SP_DLEQ, PSBT_IN_SP_ECDH_SHARE};
 use crate::encoding::codecs::ecdsa_signature::EcdsaSignatureDecoder;
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::encoding::codecs::leaf_script::{LeafScriptDecoder, TapLeafScript};
@@ -1191,6 +1195,33 @@ mod tests {
                     "type {type_value:#04x} should route to a specific stage"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn v0_rejects_v2_only_input_keys() {
+        let excluded: &[u64] = &[
+            PSBT_IN_PREVIOUS_TXID,
+            PSBT_IN_OUTPUT_INDEX,
+            PSBT_IN_SEQUENCE,
+            PSBT_IN_REQUIRED_TIME_LOCKTIME,
+            PSBT_IN_REQUIRED_HEIGHT_LOCKTIME,
+            #[cfg(feature = "silent-payments")]
+            PSBT_IN_SP_ECDH_SHARE,
+            #[cfg(feature = "silent-payments")]
+            PSBT_IN_SP_DLEQ,
+        ];
+        for &type_value in excluded {
+            let key = Key { type_value, key: alloc::vec![] };
+            let err = InputStage::from_key(key).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    InputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { key_type_value })
+                        if key_type_value == type_value
+                ),
+                "type {type_value:#04x} should be rejected with ExcludedKey, got {err:?}"
+            );
         }
     }
 }

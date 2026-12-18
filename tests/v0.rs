@@ -213,17 +213,16 @@ fn v2_only_fields_in_v0_encoding() {
         // A v0 PSBT that carries an SP key type anyway is rejected, so a later v2 encode can't
         // promote it to a typed field.
         let base = PsbtV0::deserialize(&v0_bytes).unwrap().into_psbt();
-        for (type_value, key_data) in [
-            (0x07, pk_bytes.to_vec()), // PSBT_GLOBAL_SP_ECDH_SHARE
-            (0x08, pk_bytes.to_vec()), // PSBT_GLOBAL_SP_DLEQ
-            (0x1d, pk_bytes.to_vec()), // PSBT_IN_SP_ECDH_SHARE
-            (0x1e, pk_bytes.to_vec()), // PSBT_IN_SP_DLEQ
-            (0x09, vec![]),            // PSBT_OUT_SP_V0_INFO
-            (0x0a, vec![]),            // PSBT_OUT_SP_V0_LABEL
+        for (type_value, key_data, value) in [
+            (0x07, pk_bytes.to_vec(), pk_bytes.to_vec()), // PSBT_GLOBAL_SP_ECDH_SHARE
+            (0x08, pk_bytes.to_vec(), vec![0xAB; 64]),    // PSBT_GLOBAL_SP_DLEQ
+            (0x1d, pk_bytes.to_vec(), pk_bytes.to_vec()), // PSBT_IN_SP_ECDH_SHARE
+            (0x1e, pk_bytes.to_vec(), vec![0xAB; 64]),    // PSBT_IN_SP_DLEQ
+            (0x09, vec![], [pk_bytes, pk_bytes].concat()), // PSBT_OUT_SP_V0_INFO
+            (0x0a, vec![], vec![0xAB; 4]),                // PSBT_OUT_SP_V0_LABEL
         ] {
             // The unknown maps refuse recognized types, so encode a placeholder and patch it.
             let mut foreign = base.clone();
-            let value = pk_bytes.to_vec();
             let mut pair = vec![key_data.len() as u8 + 1, 0xf0];
             pair.extend_from_slice(&key_data);
             let key = Key { type_value: 0xf0, key: key_data };
@@ -243,9 +242,11 @@ fn v2_only_fields_in_v0_encoding() {
             assert!(PsbtV0::deserialize(&foreign_bytes).is_ok());
             let pos = foreign_bytes.windows(pair.len()).position(|w| w == pair).unwrap();
             foreign_bytes[pos + 1] = type_value as u8;
+            // `KeyDecodeError` is not exported, so match on the `Debug` output.
+            let err = PsbtV0::deserialize(&foreign_bytes).unwrap_err();
             assert!(
-                PsbtV0::deserialize(&foreign_bytes).is_err(),
-                "SP key type {type_value:#04x} must be rejected in v0"
+                format!("{err:?}").contains("ExcludedKey"),
+                "SP key type {type_value:#04x} must be rejected with ExcludedKey in v0, got {err:?}"
             );
         }
     }
