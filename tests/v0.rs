@@ -134,7 +134,8 @@ fn strict_encode_round_trips_v0_decoded_psbt() {
 }
 
 /// Encoded v0 PSBT implies construction is complete, so tx_modifiable_flags is
-/// intentionally cleared; BIP-375 silent payment fields survive as unknown keys.
+/// intentionally cleared; BIP-375 silent payment fields are dropped on encode and rejected on
+/// decode.
 #[test]
 fn v2_only_fields_in_v0_encoding() {
     // Encoding to v0 implies construction is complete.
@@ -160,14 +161,16 @@ fn v2_only_fields_in_v0_encoding() {
     let decoded = PsbtV0::deserialize(&v0_bytes).unwrap().into_psbt();
     assert_eq!(decoded.global.tx_modifiable_flags, TxModifiableFlags::new());
 
-    // Silent payment fields survive v0 encoding as unknown keys.
+    // BIP-375 excludes the silent payment fields from v0. The encoder drops them.
     #[cfg(feature = "silent-payments")]
     {
         const PUBKEY_HEX: &str =
             "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
         use psbt_v2::bitcoin::CompressedPublicKey;
-        use psbt_v2::{DleqProof, SpV0Info};
+        use psbt_v2::{
+            DleqProof, GlobalUnknownKey, InputUnknownKey, Key, OutputUnknownKey, SpV0Info, Unknown,
+        };
 
         let pk_bytes = <[u8; 33]>::from_hex(PUBKEY_HEX).unwrap();
         let pk = CompressedPublicKey::from_slice(&pk_bytes).unwrap();
@@ -194,15 +197,58 @@ fn v2_only_fields_in_v0_encoding() {
         assert_eq!(degraded.sp_dropped_outputs, 1);
         assert!(!degraded.is_empty());
 
-        // Round-trip: SP fields survive v0 encoding.
+        let mut plain = sp_psbt.clone();
+        plain.global.sp_ecdh_shares.clear();
+        plain.global.sp_dleq_proofs.clear();
+        plain.inputs[0].sp_ecdh_shares.clear();
+        plain.inputs[0].sp_dleq_proofs.clear();
+        plain.outputs[0].sp_v0_info = None;
+
         let v0_bytes =
             PsbtV0::from_psbt(sp_psbt).expect("SP PSBT must have resolvable lock time").serialize();
-        let decoded = PsbtV0::deserialize(&v0_bytes).unwrap().into_psbt();
-        assert_eq!(decoded.global.sp_ecdh_shares.len(), 1);
-        assert_eq!(decoded.global.sp_dleq_proofs.len(), 1);
-        assert_eq!(decoded.inputs[0].sp_ecdh_shares.len(), 1);
-        assert_eq!(decoded.inputs[0].sp_dleq_proofs.len(), 1);
-        assert!(decoded.outputs[0].sp_v0_info.is_some());
+        let plain_bytes =
+            PsbtV0::from_psbt(plain).expect("PSBT must have resolvable lock time").serialize();
+        assert_eq!(v0_bytes, plain_bytes);
+
+        // A v0 PSBT that carries an SP key type anyway is rejected, so a later v2 encode can't
+        // promote it to a typed field.
+        let base = PsbtV0::deserialize(&v0_bytes).unwrap().into_psbt();
+        for (type_value, key_data, value) in [
+            (0x07, pk_bytes.to_vec(), pk_bytes.to_vec()), // PSBT_GLOBAL_SP_ECDH_SHARE
+            (0x08, pk_bytes.to_vec(), vec![0xAB; 64]),    // PSBT_GLOBAL_SP_DLEQ
+            (0x1d, pk_bytes.to_vec(), pk_bytes.to_vec()), // PSBT_IN_SP_ECDH_SHARE
+            (0x1e, pk_bytes.to_vec(), vec![0xAB; 64]),    // PSBT_IN_SP_DLEQ
+            (0x09, vec![], [pk_bytes, pk_bytes].concat()), // PSBT_OUT_SP_V0_INFO
+            (0x0a, vec![], vec![0xAB; 4]),                // PSBT_OUT_SP_V0_LABEL
+        ] {
+            // The unknown maps refuse recognized types, so encode a placeholder and patch it.
+            let mut foreign = base.clone();
+            let mut pair = vec![key_data.len() as u8 + 1, 0xf0];
+            pair.extend_from_slice(&key_data);
+            let key = Key { type_value: 0xf0, key: key_data };
+            match type_value {
+                0x07 | 0x08 => foreign
+                    .global
+                    .unknowns
+                    .insert(GlobalUnknownKey::new(key).unwrap(), Unknown(value)),
+                0x1d | 0x1e => foreign.inputs[0]
+                    .unknowns
+                    .insert(InputUnknownKey::new(key).unwrap(), Unknown(value)),
+                _ => foreign.outputs[0]
+                    .unknowns
+                    .insert(OutputUnknownKey::new(key).unwrap(), Unknown(value)),
+            };
+            let mut foreign_bytes = PsbtV0::from_psbt(foreign).unwrap().serialize();
+            assert!(PsbtV0::deserialize(&foreign_bytes).is_ok());
+            let pos = foreign_bytes.windows(pair.len()).position(|w| w == pair).unwrap();
+            foreign_bytes[pos + 1] = type_value as u8;
+            // `KeyDecodeError` is not exported, so match on the `Debug` output.
+            let err = PsbtV0::deserialize(&foreign_bytes).unwrap_err();
+            assert!(
+                format!("{err:?}").contains("ExcludedKey"),
+                "SP key type {type_value:#04x} must be rejected with ExcludedKey in v0, got {err:?}"
+            );
+        }
     }
 }
 

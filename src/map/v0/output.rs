@@ -19,16 +19,10 @@ use bitcoin_consensus_encoding::{
 use super::super::output::{
     OutBip32DerivationIter, OutTapKeyOriginIter, OutputKeyType, OutputUnknownKey, TapTreePair,
 };
-#[cfg(feature = "silent-payments")]
-use super::super::output::{SpV0InfoPair, SpV0LabelPair};
 use super::super::{
     Key, KeyDecoder, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair,
     SeparatorEncoder, TapInternalKeyPair, Unknown, UnknownKeyValueIter,
 };
-#[cfg(all(test, feature = "silent-payments"))]
-use crate::consts::PSBT_OUT_SP_V0_INFO;
-#[cfg(feature = "silent-payments")]
-use crate::consts::PSBT_OUT_SP_V0_LABEL;
 // Re-exported for tests; from_key uses OutputKeyType enum.
 #[cfg(test)]
 use crate::consts::{PSBT_OUT_AMOUNT, PSBT_OUT_PROPRIETARY, PSBT_OUT_SCRIPT};
@@ -36,14 +30,14 @@ use crate::consts::{
     PSBT_OUT_REDEEM_SCRIPT, PSBT_OUT_TAP_INTERNAL_KEY, PSBT_OUT_TAP_TREE, PSBT_OUT_WITNESS_SCRIPT,
     PSBT_SEPARATOR,
 };
+#[cfg(all(test, feature = "silent-payments"))]
+use crate::consts::{PSBT_OUT_SP_V0_INFO, PSBT_OUT_SP_V0_LABEL};
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::encoding::codecs::TapTreeDecoder;
 use crate::encoding::PsbtEncode;
 use crate::map::error::{KeyDecodeError, OutputDecodeError};
 use crate::map::framing::{KeyValueEncoder, ValueDecoder};
 use crate::output::Output;
-#[cfg(feature = "silent-payments")]
-use crate::silent_payments::{SpV0Info, SpV0Label};
 use crate::tap_key_origin::TapKeyOriginDecoder;
 
 pub struct OutputMapEncoder<'e> {
@@ -60,10 +54,6 @@ enum State<'e> {
     TapKeyOrigins(IterEncoder<OutTapKeyOriginIter<'e>>),
     Proprietaries(IterEncoder<ProprietaryKeyValueIter<'e>>),
     Unknowns(IterEncoder<UnknownKeyValueIter<'e, OutputUnknownKey>>),
-    #[cfg(feature = "silent-payments")]
-    SpV0Info(SpV0InfoPair<'e>),
-    #[cfg(feature = "silent-payments")]
-    SpV0Label(SpV0LabelPair<'e>),
     Separator(SeparatorEncoder),
     Done,
 }
@@ -82,11 +72,7 @@ impl<'e> OutputMapEncoder<'e> {
             State::TapTree(_) => Self::tap_key_origins_or_next(self.output),
             State::TapKeyOrigins(_) => Self::proprietaries_or_next(self.output),
             State::Proprietaries(_) => Self::unknowns_or_next(self.output),
-            State::Unknowns(_) => Self::sp_v0_info_or_next(self.output),
-            #[cfg(feature = "silent-payments")]
-            State::SpV0Info(_) => Self::sp_v0_label_or_next(self.output),
-            #[cfg(feature = "silent-payments")]
-            State::SpV0Label(_) => State::Separator(SeparatorEncoder::new()),
+            State::Unknowns(_) => State::Separator(SeparatorEncoder::new()),
             State::Separator(_) => State::Done,
             State::Done => State::Done,
         }
@@ -168,35 +154,6 @@ impl<'e> OutputMapEncoder<'e> {
         if !o.unknowns.is_empty() {
             return State::Unknowns(IterEncoder::new(UnknownKeyValueIter::new(&o.unknowns)));
         }
-        Self::sp_v0_info_or_next(o)
-    }
-
-    fn sp_v0_info_or_next(_o: &'e Output) -> State<'e> {
-        #[cfg(feature = "silent-payments")]
-        {
-            use crate::consts::PSBT_OUT_SP_V0_INFO;
-            if let Some(ref info) = _o.sp_v0_info {
-                return State::SpV0Info(KeyValueEncoder::from_sized_kv(
-                    CompactSizeEncoder::new_u64(PSBT_OUT_SP_V0_INFO),
-                    info.psbt_encoder(),
-                ));
-            }
-            Self::sp_v0_label_or_next(_o)
-        }
-        #[cfg(not(feature = "silent-payments"))]
-        State::Separator(SeparatorEncoder::new())
-    }
-
-    #[cfg(feature = "silent-payments")]
-    fn sp_v0_label_or_next(o: &'e Output) -> State<'e> {
-        use bitcoin_consensus_encoding::ArrayEncoder;
-
-        if let Some(label) = o.sp_v0_label {
-            return State::SpV0Label(KeyValueEncoder::from_sized_kv(
-                CompactSizeEncoder::new_u64(PSBT_OUT_SP_V0_LABEL),
-                ArrayEncoder::without_length_prefix(label.to_le_bytes()),
-            ));
-        }
         State::Separator(SeparatorEncoder::new())
     }
 }
@@ -212,10 +169,6 @@ impl Encoder for OutputMapEncoder<'_> {
             State::TapKeyOrigins(e) => e.current_chunk(),
             State::Proprietaries(e) => e.current_chunk(),
             State::Unknowns(e) => e.current_chunk(),
-            #[cfg(feature = "silent-payments")]
-            State::SpV0Info(e) => e.current_chunk(),
-            #[cfg(feature = "silent-payments")]
-            State::SpV0Label(e) => e.current_chunk(),
             State::Separator(e) => e.current_chunk(),
             State::Done => &[],
         }
@@ -231,10 +184,6 @@ impl Encoder for OutputMapEncoder<'_> {
             State::TapKeyOrigins(e) => e.advance().has_finished(),
             State::Proprietaries(e) => e.advance().has_finished(),
             State::Unknowns(e) => e.advance().has_finished(),
-            #[cfg(feature = "silent-payments")]
-            State::SpV0Info(e) => e.advance().has_finished(),
-            #[cfg(feature = "silent-payments")]
-            State::SpV0Label(e) => e.advance().has_finished(),
             State::Separator(e) => e.advance().has_finished(),
             State::Done => return EncoderStatus::Finished,
         };
@@ -305,16 +254,6 @@ enum OutputStage {
         key: OutputUnknownKey,
         decoder: ByteVecDecoder,
     },
-    #[cfg(feature = "silent-payments")]
-    DecodingSpV0Info {
-        key: Key,
-        decoder: ValueDecoder<SpV0Info>,
-    },
-    #[cfg(feature = "silent-payments")]
-    DecodingSpV0Label {
-        key: Key,
-        decoder: ValueDecoder<SpV0Label>,
-    },
     Done(OutputV0),
     Errored,
 }
@@ -354,20 +293,12 @@ impl OutputStage {
                 key,
                 decoder: TapKeyOriginDecoder::default(),
             }),
+            // BIP-375 excludes the silent payment fields from v0.
             #[cfg(feature = "silent-payments")]
-            Some(OutputKeyType::SpV0Info) => {
-                if !key.key.is_empty() {
-                    return Err(OutputDecodeError::KeyDecode(KeyDecodeError::InvalidKeyData(key)));
-                }
-                Ok(Self::DecodingSpV0Info { key, decoder: ValueDecoder::default() })
-            }
-            #[cfg(feature = "silent-payments")]
-            Some(OutputKeyType::SpV0Label) => {
-                if !key.key.is_empty() {
-                    return Err(OutputDecodeError::KeyDecode(KeyDecodeError::InvalidKeyData(key)));
-                }
-                Ok(Self::DecodingSpV0Label { key, decoder: ValueDecoder::default() })
-            }
+            Some(OutputKeyType::SpV0Info) | Some(OutputKeyType::SpV0Label) =>
+                Err(OutputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey {
+                    key_type_value: key.type_value,
+                })),
             Some(OutputKeyType::Amount) | Some(OutputKeyType::Script) =>
                 Err(OutputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey {
                     key_type_value: key.type_value,
@@ -395,10 +326,6 @@ pub(crate) struct OutputV0 {
     pub(crate) tap_internal_key: Option<XOnlyPublicKey>,
     pub(crate) tap_tree: Option<TapTree>,
     pub(crate) tap_key_origins: BTreeMap<XOnlyPublicKey, (Vec<TapLeafHash>, KeySource)>,
-    #[cfg(feature = "silent-payments")]
-    pub(crate) sp_v0_info: Option<SpV0Info>,
-    #[cfg(feature = "silent-payments")]
-    pub(crate) sp_v0_label: Option<u32>,
     pub(crate) proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     pub(crate) unknowns: BTreeMap<OutputUnknownKey, Unknown>,
 }
@@ -417,9 +344,9 @@ impl OutputV0 {
             tap_tree: self.tap_tree,
             tap_key_origins: self.tap_key_origins,
             #[cfg(feature = "silent-payments")]
-            sp_v0_info: self.sp_v0_info,
+            sp_v0_info: None,
             #[cfg(feature = "silent-payments")]
-            sp_v0_label: self.sp_v0_label,
+            sp_v0_label: None,
             proprietaries: self.proprietaries,
             unknowns: self.unknowns,
         }
@@ -443,10 +370,6 @@ pub(crate) struct OutputMapDecoder {
     tap_internal_key: Option<XOnlyPublicKey>,
     tap_tree: Option<TapTree>,
     tap_key_origins: BTreeMap<XOnlyPublicKey, (Vec<TapLeafHash>, KeySource)>,
-    #[cfg(feature = "silent-payments")]
-    sp_v0_info: Option<SpV0Info>,
-    #[cfg(feature = "silent-payments")]
-    sp_v0_label: Option<u32>,
     proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     unknowns: BTreeMap<OutputUnknownKey, Unknown>,
 }
@@ -473,10 +396,6 @@ impl Decoder for OutputMapDecoder {
                             tap_internal_key: self.tap_internal_key.take(),
                             tap_tree: self.tap_tree.take(),
                             tap_key_origins: core::mem::take(&mut self.tap_key_origins),
-                            #[cfg(feature = "silent-payments")]
-                            sp_v0_info: self.sp_v0_info.take(),
-                            #[cfg(feature = "silent-payments")]
-                            sp_v0_label: self.sp_v0_label.take(),
                             proprietaries: core::mem::take(&mut self.proprietaries),
                             unknowns: core::mem::take(&mut self.unknowns),
                         };
@@ -509,12 +428,6 @@ impl Decoder for OutputMapDecoder {
                     decoder.push_bytes(bytes).map_err(OutputDecodeError::ProprietaryValue)?,
                 OutputStage::DecodingUnknown { ref mut decoder, .. } =>
                     decoder.push_bytes(bytes).map_err(OutputDecodeError::UnknownValue)?,
-                #[cfg(feature = "silent-payments")]
-                OutputStage::DecodingSpV0Info { ref mut decoder, .. } =>
-                    decoder.push_bytes(bytes).map_err(OutputDecodeError::SpV0Info)?,
-                #[cfg(feature = "silent-payments")]
-                OutputStage::DecodingSpV0Label { ref mut decoder, .. } =>
-                    decoder.push_bytes(bytes).map_err(OutputDecodeError::SpV0Label)?,
                 OutputStage::Done(_) => return Ok(DecoderStatus::Ready),
                 OutputStage::DecodingSeparator | OutputStage::Errored => {
                     panic!("push_bytes in unexpected stage")
@@ -609,24 +522,6 @@ impl Decoder for OutputMapDecoder {
                     self.unknowns.insert(key, Unknown(value));
                     self.stage = OutputStage::DecodingSeparator;
                 }
-                #[cfg(feature = "silent-payments")]
-                OutputStage::DecodingSpV0Info { key, decoder } => {
-                    let info = decoder.end().map_err(OutputDecodeError::SpV0Info)?;
-                    if self.sp_v0_info.is_some() {
-                        return Err(OutputDecodeError::DuplicateKey(key));
-                    }
-                    self.sp_v0_info = Some(info);
-                    self.stage = OutputStage::DecodingSeparator;
-                }
-                #[cfg(feature = "silent-payments")]
-                OutputStage::DecodingSpV0Label { key, decoder } => {
-                    let label = decoder.end().map_err(OutputDecodeError::SpV0Label)?;
-                    if self.sp_v0_label.is_some() {
-                        return Err(OutputDecodeError::DuplicateKey(key));
-                    }
-                    self.sp_v0_label = Some(label.0);
-                    self.stage = OutputStage::DecodingSeparator;
-                }
                 OutputStage::Done(_) => return Ok(DecoderStatus::Ready),
                 OutputStage::DecodingSeparator | OutputStage::Errored => unreachable!(),
             }
@@ -637,10 +532,6 @@ impl Decoder for OutputMapDecoder {
         match &self.stage {
             OutputStage::DecodingKey(d) => d.read_limit(),
             OutputStage::DecodingTapInternalKey { ref decoder, .. } => decoder.read_limit(),
-            #[cfg(feature = "silent-payments")]
-            OutputStage::DecodingSpV0Info { ref decoder, .. } => decoder.read_limit(),
-            #[cfg(feature = "silent-payments")]
-            OutputStage::DecodingSpV0Label { ref decoder, .. } => decoder.read_limit(),
             OutputStage::DecodingRedeemScript { ref decoder, .. }
             | OutputStage::DecodingWitnessScript { ref decoder, .. } => decoder.read_limit(),
             OutputStage::DecodingBip32Derivation { ref decoder, .. } => decoder.read_limit(),
@@ -671,11 +562,23 @@ mod tests {
 
     #[test]
     fn v0_rejects_v2_only_output_keys() {
-        for &type_value in &[PSBT_OUT_AMOUNT, PSBT_OUT_SCRIPT] {
+        let excluded: &[u64] = &[
+            PSBT_OUT_AMOUNT,
+            PSBT_OUT_SCRIPT,
+            #[cfg(feature = "silent-payments")]
+            PSBT_OUT_SP_V0_INFO,
+            #[cfg(feature = "silent-payments")]
+            PSBT_OUT_SP_V0_LABEL,
+        ];
+        for &type_value in excluded {
             let key = Key { type_value, key: vec![] };
             let err = OutputStage::from_key(key).unwrap_err();
             assert!(
-                matches!(err, OutputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { .. })),
+                matches!(
+                    err,
+                    OutputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { key_type_value })
+                        if key_type_value == type_value
+                ),
                 "type {type_value:#04x} should be rejected with ExcludedKey, got {err:?}"
             );
         }
@@ -683,22 +586,11 @@ mod tests {
 
     #[test]
     fn key_data_validation() {
-        #[cfg(not(feature = "silent-payments"))]
         let cases: &[(u64, bool)] = &[
             (PSBT_OUT_REDEEM_SCRIPT, true),
             (PSBT_OUT_WITNESS_SCRIPT, true),
             (PSBT_OUT_TAP_INTERNAL_KEY, true),
             (PSBT_OUT_TAP_TREE, true),
-            (PSBT_OUT_PROPRIETARY, false),
-        ];
-        #[cfg(feature = "silent-payments")]
-        let cases: &[(u64, bool)] = &[
-            (PSBT_OUT_REDEEM_SCRIPT, true),
-            (PSBT_OUT_WITNESS_SCRIPT, true),
-            (PSBT_OUT_TAP_INTERNAL_KEY, true),
-            (PSBT_OUT_TAP_TREE, true),
-            (PSBT_OUT_SP_V0_INFO, true),
-            (PSBT_OUT_SP_V0_LABEL, true),
             (PSBT_OUT_PROPRIETARY, false),
         ];
         for &(type_value, is_unkeyed) in cases {

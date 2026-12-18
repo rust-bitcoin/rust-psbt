@@ -13,8 +13,6 @@ use bitcoin::blockdata::transaction::TransactionEncoder;
 use bitcoin::hashes::{hash160, ripemd160, sha256, sha256d, Hash};
 use bitcoin::key::{PublicKey, XOnlyPublicKey};
 use bitcoin::taproot::{ControlBlock, TapLeafHash, TapNodeHash};
-#[cfg(feature = "silent-payments")]
-use bitcoin::CompressedPublicKey;
 use bitcoin::{ecdsa, taproot, OutPoint, ScriptBuf, Sequence, Transaction, TxOut, Txid, Witness};
 use bitcoin_consensus_encoding::{
     ByteVecDecoder, CompactSizeEncoder, Decode, Decoder, DecoderStatus, Encode, Encoder,
@@ -27,8 +25,6 @@ use super::super::input::{
     TapKeyOriginIter, TapKeySigPair, TapMerkleRootPair, TapScriptIter, TapScriptSigIter,
     WitnessUtxoPair,
 };
-#[cfg(feature = "silent-payments")]
-use super::super::input::{DleqPairIter, EcdhPairIter};
 use super::super::por_commitment::PorCommitment;
 use super::super::{
     Key, KeyDecoder, Preimage, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, ScriptPair,
@@ -43,8 +39,12 @@ use crate::consts::{
 // Re-exported for tests; from_key uses InputKeyType enum.
 #[cfg(test)]
 use crate::consts::{
-    PSBT_IN_HASH160, PSBT_IN_HASH256, PSBT_IN_PROPRIETARY, PSBT_IN_RIPEMD160, PSBT_IN_SHA256,
+    PSBT_IN_HASH160, PSBT_IN_HASH256, PSBT_IN_OUTPUT_INDEX, PSBT_IN_PREVIOUS_TXID,
+    PSBT_IN_PROPRIETARY, PSBT_IN_REQUIRED_HEIGHT_LOCKTIME, PSBT_IN_REQUIRED_TIME_LOCKTIME,
+    PSBT_IN_RIPEMD160, PSBT_IN_SEQUENCE, PSBT_IN_SHA256,
 };
+#[cfg(all(test, feature = "silent-payments"))]
+use crate::consts::{PSBT_IN_SP_DLEQ, PSBT_IN_SP_ECDH_SHARE};
 use crate::encoding::codecs::ecdsa_signature::EcdsaSignatureDecoder;
 use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::encoding::codecs::leaf_script::{LeafScriptDecoder, TapLeafScript};
@@ -55,8 +55,6 @@ use crate::map::error::{InputDecodeError, KeyDecodeError};
 use crate::map::framing::{KeyValueEncoder, ValueDecoder};
 use crate::map::PreimageMap;
 use crate::sighash_type::PsbtSighashType;
-#[cfg(feature = "silent-payments")]
-use crate::silent_payments::DleqProof;
 use crate::tap_key_origin::TapKeyOriginDecoder;
 
 pub struct InputMapEncoder<'e> {
@@ -87,10 +85,6 @@ enum State<'e> {
     TapMerkleRoot(TapMerkleRootPair<'e>),
     Proprietaries(IterEncoder<ProprietaryKeyValueIter<'e>>),
     Unknowns(IterEncoder<UnknownKeyValueIter<'e, InputUnknownKey>>),
-    #[cfg(feature = "silent-payments")]
-    Ecdh(IterEncoder<EcdhPairIter<'e>>),
-    #[cfg(feature = "silent-payments")]
-    Dleq(IterEncoder<DleqPairIter<'e>>),
     Separator(SeparatorEncoder),
     Done,
 }
@@ -123,11 +117,7 @@ impl<'e> InputMapEncoder<'e> {
             State::TapInternalKey(_) => Self::tap_merkle_root_or_next(self.input),
             State::TapMerkleRoot(_) => Self::proprietaries_or_next(self.input),
             State::Proprietaries(_) => Self::unknowns_or_next(self.input),
-            State::Unknowns(_) => Self::ecdh_or_next(self.input),
-            #[cfg(feature = "silent-payments")]
-            State::Ecdh(_) => Self::dleq_or_next(self.input),
-            #[cfg(feature = "silent-payments")]
-            State::Dleq(_) => State::Separator(SeparatorEncoder::new()),
+            State::Unknowns(_) => State::Separator(SeparatorEncoder::new()),
             State::Separator(_) => State::Done,
             State::Done => State::Done,
         }
@@ -352,28 +342,6 @@ impl<'e> InputMapEncoder<'e> {
         if !input.unknowns.is_empty() {
             return State::Unknowns(IterEncoder::new(UnknownKeyValueIter::new(&input.unknowns)));
         }
-        Self::ecdh_or_next(input)
-    }
-
-    fn ecdh_or_next(_input: &'e Input) -> State<'e> {
-        #[cfg(feature = "silent-payments")]
-        {
-            if !_input.sp_ecdh_shares.is_empty() {
-                return State::Ecdh(IterEncoder::new(EcdhPairIter::new(
-                    _input.sp_ecdh_shares.iter(),
-                )));
-            }
-            Self::dleq_or_next(_input)
-        }
-        #[cfg(not(feature = "silent-payments"))]
-        State::Separator(SeparatorEncoder::new())
-    }
-
-    #[cfg(feature = "silent-payments")]
-    fn dleq_or_next(input: &'e Input) -> State<'e> {
-        if !input.sp_dleq_proofs.is_empty() {
-            return State::Dleq(IterEncoder::new(DleqPairIter::new(input.sp_dleq_proofs.iter())));
-        }
         State::Separator(SeparatorEncoder::new())
     }
 }
@@ -403,10 +371,6 @@ impl Encoder for InputMapEncoder<'_> {
             State::TapMerkleRoot(e) => e.current_chunk(),
             State::Proprietaries(e) => e.current_chunk(),
             State::Unknowns(e) => e.current_chunk(),
-            #[cfg(feature = "silent-payments")]
-            State::Ecdh(e) => e.current_chunk(),
-            #[cfg(feature = "silent-payments")]
-            State::Dleq(e) => e.current_chunk(),
             State::Separator(e) => e.current_chunk(),
             State::Done => &[],
         }
@@ -436,10 +400,6 @@ impl Encoder for InputMapEncoder<'_> {
             State::TapMerkleRoot(e) => e.advance().has_finished(),
             State::Proprietaries(e) => e.advance().has_finished(),
             State::Unknowns(e) => e.advance().has_finished(),
-            #[cfg(feature = "silent-payments")]
-            State::Ecdh(e) => e.advance().has_finished(),
-            #[cfg(feature = "silent-payments")]
-            State::Dleq(e) => e.advance().has_finished(),
             State::Separator(e) => e.advance().has_finished(),
             State::Done => return EncoderStatus::Finished,
         };
@@ -566,16 +526,6 @@ enum InputStage {
         key: InputUnknownKey,
         decoder: ByteVecDecoder,
     },
-    #[cfg(feature = "silent-payments")]
-    DecodingSpEcdhShare {
-        key: Key,
-        decoder: ValueDecoder<CompressedPublicKey>,
-    },
-    #[cfg(feature = "silent-payments")]
-    DecodingSpDleqProof {
-        key: Key,
-        decoder: ValueDecoder<DleqProof>,
-    },
     Done(InputV0),
     Errored,
 }
@@ -671,12 +621,12 @@ impl InputStage {
                 key,
                 decoder: TapKeyOriginDecoder::default(),
             }),
+            // BIP-375 excludes the silent payment fields from v0.
             #[cfg(feature = "silent-payments")]
-            Some(InputKeyType::SpEcdhShare) =>
-                Ok(Self::DecodingSpEcdhShare { key, decoder: ValueDecoder::default() }),
-            #[cfg(feature = "silent-payments")]
-            Some(InputKeyType::SpDleq) =>
-                Ok(Self::DecodingSpDleqProof { key, decoder: ValueDecoder::default() }),
+            Some(InputKeyType::SpEcdhShare) | Some(InputKeyType::SpDleq) =>
+                Err(InputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey {
+                    key_type_value: key.type_value,
+                })),
             Some(InputKeyType::PreviousTxid)
             | Some(InputKeyType::OutputIndex)
             | Some(InputKeyType::Sequence)
@@ -721,10 +671,6 @@ pub(crate) struct InputV0 {
     pub(crate) tap_key_origins: BTreeMap<XOnlyPublicKey, (Vec<TapLeafHash>, KeySource)>,
     pub(crate) tap_internal_key: Option<XOnlyPublicKey>,
     pub(crate) tap_merkle_root: Option<TapNodeHash>,
-    #[cfg(feature = "silent-payments")]
-    pub(crate) sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
-    #[cfg(feature = "silent-payments")]
-    pub(crate) sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
     pub(crate) proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     pub(crate) unknowns: BTreeMap<InputUnknownKey, Unknown>,
 }
@@ -756,11 +702,6 @@ impl InputV0 {
         input.tap_key_origins = self.tap_key_origins;
         input.tap_internal_key = self.tap_internal_key;
         input.tap_merkle_root = self.tap_merkle_root;
-        #[cfg(feature = "silent-payments")]
-        {
-            input.sp_ecdh_shares = self.sp_ecdh_shares;
-            input.sp_dleq_proofs = self.sp_dleq_proofs;
-        }
         input.proprietaries = self.proprietaries;
         input.unknowns = self.unknowns;
         input
@@ -796,10 +737,6 @@ pub(crate) struct InputMapDecoder {
     tap_key_origins: BTreeMap<XOnlyPublicKey, (Vec<TapLeafHash>, KeySource)>,
     tap_internal_key: Option<XOnlyPublicKey>,
     tap_merkle_root: Option<TapNodeHash>,
-    #[cfg(feature = "silent-payments")]
-    sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
-    #[cfg(feature = "silent-payments")]
-    sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
     proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     unknowns: BTreeMap<InputUnknownKey, Unknown>,
 }
@@ -819,12 +756,6 @@ impl Decoder for InputMapDecoder {
                 match bytes.split_first() {
                     Some((&PSBT_SEPARATOR, rest)) => {
                         *bytes = rest;
-                        #[cfg(feature = "silent-payments")]
-                        {
-                            if !self.sp_ecdh_shares.keys().eq(self.sp_dleq_proofs.keys()) {
-                                return Err(InputDecodeError::SpFieldMismatch);
-                            }
-                        }
                         let input = InputV0 {
                             non_witness_utxo: self.non_witness_utxo.take(),
                             witness_utxo: self.witness_utxo.take(),
@@ -846,10 +777,6 @@ impl Decoder for InputMapDecoder {
                             tap_key_origins: core::mem::take(&mut self.tap_key_origins),
                             tap_internal_key: self.tap_internal_key.take(),
                             tap_merkle_root: self.tap_merkle_root.take(),
-                            #[cfg(feature = "silent-payments")]
-                            sp_ecdh_shares: core::mem::take(&mut self.sp_ecdh_shares),
-                            #[cfg(feature = "silent-payments")]
-                            sp_dleq_proofs: core::mem::take(&mut self.sp_dleq_proofs),
                             proprietaries: core::mem::take(&mut self.proprietaries),
                             unknowns: core::mem::take(&mut self.unknowns),
                         };
@@ -911,12 +838,6 @@ impl Decoder for InputMapDecoder {
                     decoder.push_bytes(bytes).map_err(InputDecodeError::ProprietaryValue)?,
                 InputStage::DecodingUnknown { ref mut decoder, .. } =>
                     decoder.push_bytes(bytes).map_err(InputDecodeError::UnknownValue)?,
-                #[cfg(feature = "silent-payments")]
-                InputStage::DecodingSpEcdhShare { ref mut decoder, .. } =>
-                    decoder.push_bytes(bytes).map_err(InputDecodeError::SpEcdh)?,
-                #[cfg(feature = "silent-payments")]
-                InputStage::DecodingSpDleqProof { ref mut decoder, .. } =>
-                    decoder.push_bytes(bytes).map_err(InputDecodeError::SpDleq)?,
                 InputStage::Done(_) => return Ok(DecoderStatus::Ready),
                 InputStage::DecodingSeparator | InputStage::Errored => {
                     panic!("push_bytes in unexpected stage")
@@ -1164,30 +1085,6 @@ impl Decoder for InputMapDecoder {
                     self.unknowns.insert(key, Unknown(value));
                     self.stage = InputStage::DecodingSeparator;
                 }
-                #[cfg(feature = "silent-payments")]
-                InputStage::DecodingSpEcdhShare { key, decoder } => {
-                    let share = decoder.end().map_err(InputDecodeError::SpEcdh)?;
-                    let scan_key = CompressedPublicKey::from_slice(&key.key).map_err(|_| {
-                        InputDecodeError::KeyDecode(KeyDecodeError::InvalidKeyData(key.clone()))
-                    })?;
-                    if self.sp_ecdh_shares.contains_key(&scan_key) {
-                        return Err(InputDecodeError::DuplicateKey(key));
-                    }
-                    self.sp_ecdh_shares.insert(scan_key, share);
-                    self.stage = InputStage::DecodingSeparator;
-                }
-                #[cfg(feature = "silent-payments")]
-                InputStage::DecodingSpDleqProof { key, decoder } => {
-                    let proof = decoder.end().map_err(InputDecodeError::SpDleq)?;
-                    let scan_key = CompressedPublicKey::from_slice(&key.key).map_err(|_| {
-                        InputDecodeError::KeyDecode(KeyDecodeError::InvalidKeyData(key.clone()))
-                    })?;
-                    if self.sp_dleq_proofs.contains_key(&scan_key) {
-                        return Err(InputDecodeError::DuplicateKey(key));
-                    }
-                    self.sp_dleq_proofs.insert(scan_key, proof);
-                    self.stage = InputStage::DecodingSeparator;
-                }
                 InputStage::Done(_) => return Ok(DecoderStatus::Ready),
                 InputStage::DecodingSeparator | InputStage::Errored => unreachable!(),
             }
@@ -1219,10 +1116,6 @@ impl Decoder for InputMapDecoder {
             InputStage::DecodingPorCommitment { ref decoder, .. } => decoder.read_limit(),
             InputStage::DecodingLeafScript { ref decoder, .. } => decoder.read_limit(),
             InputStage::DecodingTapBip32Derivation { ref decoder, .. } => decoder.read_limit(),
-            #[cfg(feature = "silent-payments")]
-            InputStage::DecodingSpEcdhShare { ref decoder, .. } => decoder.read_limit(),
-            #[cfg(feature = "silent-payments")]
-            InputStage::DecodingSpDleqProof { ref decoder, .. } => decoder.read_limit(),
             InputStage::Done(_) | InputStage::Errored => 0,
             InputStage::DecodingSeparator => 1,
         }
@@ -1306,38 +1199,29 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "silent-payments")]
-    fn decode_rejects_silent_payment_share_without_matching_proof() {
-        const SCAN_A: [u8; 33] = [
-            0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
-            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
-            0x5b, 0x16, 0xf8, 0x17, 0x98,
+    fn v0_rejects_v2_only_input_keys() {
+        let excluded: &[u64] = &[
+            PSBT_IN_PREVIOUS_TXID,
+            PSBT_IN_OUTPUT_INDEX,
+            PSBT_IN_SEQUENCE,
+            PSBT_IN_REQUIRED_TIME_LOCKTIME,
+            PSBT_IN_REQUIRED_HEIGHT_LOCKTIME,
+            #[cfg(feature = "silent-payments")]
+            PSBT_IN_SP_ECDH_SHARE,
+            #[cfg(feature = "silent-payments")]
+            PSBT_IN_SP_DLEQ,
         ];
-        const SCAN_B: [u8; 33] = [
-            0x03, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
-            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
-            0x5b, 0x16, 0xf8, 0x17, 0x98,
-        ];
-
-        let mut bytes = alloc::vec![
-            // ECDH share pair: key-length 34 | type 0x1d | scan key | value-length 33 | share.
-            0x22,
-            crate::consts::PSBT_IN_SP_ECDH_SHARE as u8,
-        ];
-        bytes.extend_from_slice(&SCAN_A);
-        bytes.push(0x21);
-        bytes.extend_from_slice(&SCAN_A);
-        // DLEQ proof pair keyed by a different scan key: type 0x1e, value-length 64.
-        bytes.extend_from_slice(&[0x22, crate::consts::PSBT_IN_SP_DLEQ as u8]);
-        bytes.extend_from_slice(&SCAN_B);
-        bytes.push(0x40);
-        bytes.extend_from_slice(&[0x00; 64]);
-        bytes.push(crate::consts::PSBT_SEPARATOR);
-
-        let mut decoder = InputMapDecoder::default();
-        let err = decoder
-            .push_bytes(&mut bytes.as_slice())
-            .expect_err("decoding must reject an ECDH share without a matching proof");
-        assert!(matches!(err, InputDecodeError::SpFieldMismatch));
+        for &type_value in excluded {
+            let key = Key { type_value, key: alloc::vec![] };
+            let err = InputStage::from_key(key).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    InputDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { key_type_value })
+                        if key_type_value == type_value
+                ),
+                "type {type_value:#04x} should be rejected with ExcludedKey, got {err:?}"
+            );
+        }
     }
 }

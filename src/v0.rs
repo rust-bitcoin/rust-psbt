@@ -160,8 +160,8 @@ impl PsbtV0 {
 /// # What "Degraded" Means
 ///
 /// Encoding a v2 PSBT as v0 is a lossy conversion. Some v2-only fields have no
-/// corresponding v0 key type and are either dropped, resolved into the unsigned
-/// transaction, or demoted to unknown keys. This struct categorizes every kind
+/// corresponding v0 key type and are either dropped or resolved into the unsigned
+/// transaction. This struct categorizes every kind
 /// of loss so callers can decide whether the degradation is acceptable before
 /// serializing.
 ///
@@ -171,10 +171,10 @@ impl PsbtV0 {
 /// |----------|-------------|-------|
 /// | Per-input lock time | [`Input::min_time`] / [`Input::min_height`] are resolved into a single `nLockTime` via [`Psbt::determine_lock_time`]; per-input identity is lost | [`lock_time_inputs`](Self::lock_time_inputs) |
 /// | Tx modifiable flags | `PSBT_GLOBAL_TX_MODIFIABLE` (`0x06`) is dropped entirely; the v0 decoder always sets flags to zero | [`tx_modifiable_flags`](Self::tx_modifiable_flags) |
-/// | SP global ECDH shares | Encoded as unknown global keys (`0x07`) | `sp_ecdh_shares` |
-/// | SP global DLEQ proofs | Encoded as unknown global keys (`0x08`) | `sp_dleq_proofs` |
-/// | Per-input SP fields | Encoded as unknown per-input keys (`0x1d` / `0x1e`) | `sp_dropped_inputs` |
-/// | Per-output SP fields | Encoded as unknown per-output keys (`0x09` / `0x0a`) | `sp_dropped_outputs` |
+/// | SP global ECDH shares | `PSBT_GLOBAL_SP_ECDH_SHARE` (`0x07`) is dropped; BIP-375 excludes it from v0 | `sp_ecdh_shares` |
+/// | SP global DLEQ proofs | `PSBT_GLOBAL_SP_DLEQ` (`0x08`) is dropped; BIP-375 excludes it from v0 | `sp_dleq_proofs` |
+/// | Per-input SP fields | `PSBT_IN_SP_ECDH_SHARE` (`0x1d`) and `PSBT_IN_SP_DLEQ` (`0x1e`) are dropped | `sp_dropped_inputs` |
+/// | Per-output SP fields | `PSBT_OUT_SP_V0_INFO` (`0x09`) and `PSBT_OUT_SP_V0_LABEL` (`0x0a`) are dropped | `sp_dropped_outputs` |
 ///
 /// Other v2-only fields (transaction version, input/output counts, sequence
 /// numbers) are embedded in the unsigned transaction body and survive the
@@ -196,18 +196,18 @@ pub struct Degraded {
     /// means the PSBT was still under construction and that signal is
     /// irrevocably lost in the v0 encoding.
     pub tx_modifiable_flags: Option<TxModifiableFlags>,
-    /// Number of silent payment ECDH shares encoded as unknown global keys (`0x07`).
+    /// Number of global silent payment ECDH shares (`0x07`) dropped.
     #[cfg(feature = "silent-payments")]
     pub sp_ecdh_shares: usize,
-    /// Number of silent payment DLEQ proofs encoded as unknown global keys (`0x08`).
+    /// Number of global silent payment DLEQ proofs (`0x08`) dropped.
     #[cfg(feature = "silent-payments")]
     pub sp_dleq_proofs: usize,
-    /// Number of inputs whose silent payment fields were encoded as unknown
-    /// per-input keys (`0x1d` / `0x1e`).
+    /// Number of inputs whose silent payment fields (`0x1d` / `0x1e`) were
+    /// dropped.
     #[cfg(feature = "silent-payments")]
     pub sp_dropped_inputs: usize,
-    /// Number of outputs whose silent payment fields were encoded as unknown
-    /// per-output keys (`0x09` and/or `0x0a` was `Some`).
+    /// Number of outputs whose silent payment fields (`0x09` / `0x0a`) were
+    /// dropped.
     #[cfg(feature = "silent-payments")]
     pub sp_dropped_outputs: usize,
 }

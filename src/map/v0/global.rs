@@ -9,16 +9,12 @@ use alloc::vec::Vec;
 
 use bitcoin::bip32::{DerivationPath, Fingerprint, Xpub};
 use bitcoin::locktime::absolute;
-#[cfg(feature = "silent-payments")]
-use bitcoin::CompressedPublicKey;
 use bitcoin::{transaction, Amount, ScriptBuf, Sequence, Txid};
 use bitcoin_consensus_encoding::{
     ByteVecDecoder, CompactSizeEncoder, Decoder, DecoderStatus, Encoder, EncoderStatus, IterEncoder,
 };
 
 use super::super::count::Count;
-#[cfg(feature = "silent-payments")]
-use super::super::global::{DleqKeyValueIter, EcdhKeyValueIter};
 use super::super::global::{
     GlobalKeyType, GlobalUnknownKey, VersionValueDecoder, XpubKeyValueIter,
 };
@@ -30,7 +26,6 @@ use crate::consts::{
     PSBT_GLOBAL_PROPRIETARY, PSBT_GLOBAL_TX_MODIFIABLE, PSBT_GLOBAL_TX_VERSION,
     PSBT_GLOBAL_VERSION, PSBT_GLOBAL_XPUB,
 };
-// Re-exported for tests; from_key uses GlobalKeyType enum.
 #[cfg(all(test, feature = "silent-payments"))]
 use crate::consts::{PSBT_GLOBAL_SP_DLEQ, PSBT_GLOBAL_SP_ECDH_SHARE};
 use crate::consts::{PSBT_GLOBAL_UNSIGNED_TX, PSBT_SEPARATOR};
@@ -38,8 +33,6 @@ use crate::encoding::codecs::key_source::KeySourceDecoder;
 use crate::map::error::{GlobalDecodeError, KeyDecodeError, XpubDecodeError};
 use crate::map::framing::{KeyValueEncoder, ValueDecoder, ValueDecoderError};
 use crate::map::{Key, KeyDecoder, Proprietary, ProprietaryKey, ProprietaryKeyValueIter, Unknown};
-#[cfg(feature = "silent-payments")]
-use crate::silent_payments::DleqProof;
 use crate::version::{Version, VersionDecoderError};
 use crate::{V0, V2};
 
@@ -53,10 +46,6 @@ enum State<'e> {
     Xpubs(IterEncoder<XpubKeyValueIter<'e>>),
     Proprietaries(IterEncoder<ProprietaryKeyValueIter<'e>>),
     Unknowns(IterEncoder<crate::map::UnknownKeyValueIter<'e, GlobalUnknownKey>>),
-    #[cfg(feature = "silent-payments")]
-    Ecdh(IterEncoder<EcdhKeyValueIter<'e>>),
-    #[cfg(feature = "silent-payments")]
-    Dleq(IterEncoder<DleqKeyValueIter<'e>>),
     Separator(SeparatorEncoder),
     Done,
 }
@@ -78,11 +67,7 @@ impl<'e> GlobalMapEncoder<'e> {
             State::UnsignedTx(_) => self.xpubs_or_next(),
             State::Xpubs(_) => self.proprietaries_or_next(),
             State::Proprietaries(_) => self.unknowns_or_next(),
-            State::Unknowns(_) => self.ecdh_or_next(),
-            #[cfg(feature = "silent-payments")]
-            State::Ecdh(_) => self.dleq_or_next(),
-            #[cfg(feature = "silent-payments")]
-            State::Dleq(_) => State::Separator(SeparatorEncoder::new()),
+            State::Unknowns(_) => State::Separator(SeparatorEncoder::new()),
             State::Separator(_) => State::Done,
             State::Done => State::Done,
         }
@@ -108,32 +93,12 @@ impl<'e> GlobalMapEncoder<'e> {
 
     fn unknowns_or_next(&self) -> State<'e> {
         if self.psbt.global.unknowns.is_empty() {
-            self.ecdh_or_next()
+            State::Separator(SeparatorEncoder::new())
         } else {
             State::Unknowns(IterEncoder::new(crate::map::UnknownKeyValueIter::new(
                 &self.psbt.global.unknowns,
             )))
         }
-    }
-
-    fn ecdh_or_next(&self) -> State<'e> {
-        #[cfg(feature = "silent-payments")]
-        if !self.psbt.global.sp_ecdh_shares.is_empty() {
-            return State::Ecdh(IterEncoder::new(EcdhKeyValueIter::new(
-                self.psbt.global.sp_ecdh_shares.iter(),
-            )));
-        }
-        self.dleq_or_next()
-    }
-
-    fn dleq_or_next(&self) -> State<'e> {
-        #[cfg(feature = "silent-payments")]
-        if !self.psbt.global.sp_dleq_proofs.is_empty() {
-            return State::Dleq(IterEncoder::new(DleqKeyValueIter::new(
-                self.psbt.global.sp_dleq_proofs.iter(),
-            )));
-        }
-        State::Separator(SeparatorEncoder::new())
     }
 }
 
@@ -144,10 +109,6 @@ impl Encoder for GlobalMapEncoder<'_> {
             State::Xpubs(e) => e.current_chunk(),
             State::Proprietaries(e) => e.current_chunk(),
             State::Unknowns(e) => e.current_chunk(),
-            #[cfg(feature = "silent-payments")]
-            State::Ecdh(e) => e.current_chunk(),
-            #[cfg(feature = "silent-payments")]
-            State::Dleq(e) => e.current_chunk(),
             State::Separator(e) => e.current_chunk(),
             State::Done => &[],
         }
@@ -159,10 +120,6 @@ impl Encoder for GlobalMapEncoder<'_> {
             State::Xpubs(e) => e.advance().has_finished(),
             State::Proprietaries(e) => e.advance().has_finished(),
             State::Unknowns(e) => e.advance().has_finished(),
-            #[cfg(feature = "silent-payments")]
-            State::Ecdh(e) => e.advance().has_finished(),
-            #[cfg(feature = "silent-payments")]
-            State::Dleq(e) => e.advance().has_finished(),
             State::Separator(e) => e.advance().has_finished(),
             State::Done => return EncoderStatus::Finished,
         };
@@ -207,16 +164,6 @@ enum Stage {
         key: GlobalUnknownKey,
         decoder: ByteVecDecoder,
     },
-    #[cfg(feature = "silent-payments")]
-    DecodingSpEcdhShare {
-        key: Key,
-        decoder: ValueDecoder<CompressedPublicKey>,
-    },
-    #[cfg(feature = "silent-payments")]
-    DecodingSpDleqProof {
-        key: Key,
-        decoder: ValueDecoder<DleqProof>,
-    },
     Done(V0GlobalInfo),
     Errored,
 }
@@ -240,12 +187,12 @@ impl Stage {
             }
             Some(GlobalKeyType::Proprietary) =>
                 Ok(Self::DecodingProprietary { key, decoder: ByteVecDecoder::new() }),
+            // BIP-375 excludes the silent payment fields from v0.
             #[cfg(feature = "silent-payments")]
-            Some(GlobalKeyType::SpEcdhShare) =>
-                Ok(Self::DecodingSpEcdhShare { key, decoder: ValueDecoder::default() }),
-            #[cfg(feature = "silent-payments")]
-            Some(GlobalKeyType::SpDleq) =>
-                Ok(Self::DecodingSpDleqProof { key, decoder: ValueDecoder::default() }),
+            Some(GlobalKeyType::SpEcdhShare) | Some(GlobalKeyType::SpDleq) =>
+                Err(GlobalDecodeError::KeyDecode(KeyDecodeError::ExcludedKey {
+                    key_type_value: key.type_value,
+                })),
             Some(GlobalKeyType::TxVersion)
             | Some(GlobalKeyType::FallbackLocktime)
             | Some(GlobalKeyType::InputCount)
@@ -269,10 +216,6 @@ pub(crate) struct GlobalMapDecoder {
     version: Option<Version>,
     tx_version: Option<transaction::Version>,
     xpubs: BTreeMap<Xpub, (Fingerprint, DerivationPath)>,
-    #[cfg(feature = "silent-payments")]
-    sp_ecdh_shares: BTreeMap<CompressedPublicKey, CompressedPublicKey>,
-    #[cfg(feature = "silent-payments")]
-    sp_dleq_proofs: BTreeMap<CompressedPublicKey, DleqProof>,
     proprietaries: BTreeMap<ProprietaryKey, Proprietary>,
     unknowns: BTreeMap<GlobalUnknownKey, Unknown>,
     tx_inputs: Option<Vec<(Txid, u32, Sequence)>>,
@@ -304,13 +247,6 @@ impl Decoder for GlobalMapDecoder {
                         let lock_time =
                             self.tx_lock_time.ok_or(GlobalDecodeError::MissingUnsignedTx)?;
 
-                        #[cfg(feature = "silent-payments")]
-                        {
-                            if !self.sp_ecdh_shares.keys().eq(self.sp_dleq_proofs.keys()) {
-                                return Err(GlobalDecodeError::SpFieldMismatch);
-                            }
-                        }
-
                         let mut global = crate::Global::default();
                         // Collapse an explicit-zero fallback to None: v0 cannot
                         // distinguish the two, and BIP-370 treats both as zero anyway.
@@ -321,11 +257,6 @@ impl Decoder for GlobalMapDecoder {
                         global.input_count = Count::from(tx_inputs.len());
                         global.output_count = Count::from(tx_outputs.len());
                         global.xpubs = core::mem::take(&mut self.xpubs);
-                        #[cfg(feature = "silent-payments")]
-                        {
-                            global.sp_ecdh_shares = core::mem::take(&mut self.sp_ecdh_shares);
-                            global.sp_dleq_proofs = core::mem::take(&mut self.sp_dleq_proofs);
-                        }
                         global.proprietaries = core::mem::take(&mut self.proprietaries);
                         global.unknowns = core::mem::take(&mut self.unknowns);
                         self.stage = Stage::Done((global, tx_inputs, tx_outputs));
@@ -352,12 +283,6 @@ impl Decoder for GlobalMapDecoder {
                     decoder.push_bytes(bytes).map_err(GlobalDecodeError::UnknownValue)?,
                 Stage::DecodingUnknown { ref mut decoder, .. } =>
                     decoder.push_bytes(bytes).map_err(GlobalDecodeError::UnknownValue)?,
-                #[cfg(feature = "silent-payments")]
-                Stage::DecodingSpEcdhShare { ref mut decoder, .. } =>
-                    decoder.push_bytes(bytes).map_err(GlobalDecodeError::SpEcdh)?,
-                #[cfg(feature = "silent-payments")]
-                Stage::DecodingSpDleqProof { ref mut decoder, .. } =>
-                    decoder.push_bytes(bytes).map_err(GlobalDecodeError::SpDleq)?,
                 Stage::Done(_) => return Ok(DecoderStatus::Ready),
                 Stage::DecodingSeparator | Stage::Errored => {
                     panic!("call to push_bytes() in unexpected stage")
@@ -440,30 +365,6 @@ impl Decoder for GlobalMapDecoder {
                     self.unknowns.insert(key, Unknown(value));
                     self.stage = Stage::DecodingSeparator;
                 }
-                #[cfg(feature = "silent-payments")]
-                Stage::DecodingSpEcdhShare { key, decoder } => {
-                    let share = decoder.end().map_err(GlobalDecodeError::SpEcdh)?;
-                    let scan_key = CompressedPublicKey::from_slice(&key.key).map_err(|_| {
-                        GlobalDecodeError::KeyDecode(KeyDecodeError::InvalidProprietaryKey)
-                    })?;
-                    if self.sp_ecdh_shares.contains_key(&scan_key) {
-                        return Err(GlobalDecodeError::DuplicateKey(key));
-                    }
-                    self.sp_ecdh_shares.insert(scan_key, share);
-                    self.stage = Stage::DecodingSeparator;
-                }
-                #[cfg(feature = "silent-payments")]
-                Stage::DecodingSpDleqProof { key, decoder } => {
-                    let proof = decoder.end().map_err(GlobalDecodeError::SpDleq)?;
-                    let scan_key = CompressedPublicKey::from_slice(&key.key).map_err(|_| {
-                        GlobalDecodeError::KeyDecode(KeyDecodeError::InvalidProprietaryKey)
-                    })?;
-                    if self.sp_dleq_proofs.contains_key(&scan_key) {
-                        return Err(GlobalDecodeError::DuplicateKey(key));
-                    }
-                    self.sp_dleq_proofs.insert(scan_key, proof);
-                    self.stage = Stage::DecodingSeparator;
-                }
                 Stage::Done(_) => return Ok(DecoderStatus::Ready),
                 Stage::DecodingSeparator | Stage::Errored => unreachable!(),
             }
@@ -478,10 +379,6 @@ impl Decoder for GlobalMapDecoder {
             Stage::DecodingXpub { ref decoder, .. } => decoder.read_limit(),
             Stage::DecodingProprietary { ref decoder, .. } => decoder.read_limit(),
             Stage::DecodingUnknown { ref decoder, .. } => decoder.read_limit(),
-            #[cfg(feature = "silent-payments")]
-            Stage::DecodingSpEcdhShare { ref decoder, .. } => decoder.read_limit(),
-            #[cfg(feature = "silent-payments")]
-            Stage::DecodingSpDleqProof { ref decoder, .. } => decoder.read_limit(),
             Stage::Done(_) | Stage::Errored => 0,
             Stage::DecodingSeparator => 1,
         }
@@ -665,12 +562,20 @@ mod tests {
             PSBT_GLOBAL_INPUT_COUNT,
             PSBT_GLOBAL_OUTPUT_COUNT,
             PSBT_GLOBAL_TX_MODIFIABLE,
+            #[cfg(feature = "silent-payments")]
+            PSBT_GLOBAL_SP_ECDH_SHARE,
+            #[cfg(feature = "silent-payments")]
+            PSBT_GLOBAL_SP_DLEQ,
         ];
         for &type_value in excluded {
             let key = Key { type_value, key: alloc::vec![] };
             let err = Stage::from_key(key).unwrap_err();
             assert!(
-                matches!(err, GlobalDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { .. })),
+                matches!(
+                    err,
+                    GlobalDecodeError::KeyDecode(KeyDecodeError::ExcludedKey { key_type_value })
+                        if key_type_value == type_value
+                ),
                 "type {type_value:#04x} should be rejected with ExcludedKey, got {err:?}"
             );
         }
@@ -683,10 +588,6 @@ mod tests {
             (PSBT_GLOBAL_VERSION, true),
             (PSBT_GLOBAL_XPUB, false),
             (PSBT_GLOBAL_PROPRIETARY, false),
-            #[cfg(feature = "silent-payments")]
-            (PSBT_GLOBAL_SP_ECDH_SHARE, false),
-            #[cfg(feature = "silent-payments")]
-            (PSBT_GLOBAL_SP_DLEQ, false),
         ];
         for &(type_value, is_unkeyed) in cases {
             let key = Key { type_value, key: alloc::vec![0x42] };
@@ -706,56 +607,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    #[cfg(feature = "silent-payments")]
-    fn decode_rejects_unproved_global_ecdh_share() {
-        // This share/proof pair is from a valid BIP-375 test vector.
-        const SCAN_A: [u8; 33] = [
-            0x02, 0x7a, 0x48, 0x7f, 0xc1, 0x9f, 0xb7, 0x69, 0x87, 0x7b, 0x87, 0x42, 0xd6, 0xea,
-            0x18, 0x11, 0x8f, 0x3c, 0x4e, 0x72, 0xb1, 0xea, 0x8c, 0x6d, 0xe6, 0x02, 0xa7, 0xad,
-            0x4a, 0x41, 0xdb, 0xe0, 0x68,
-        ];
-        const SHARE_A: [u8; 33] = [
-            0x02, 0xd3, 0x26, 0x27, 0x23, 0x35, 0x26, 0x07, 0xe8, 0x4f, 0xca, 0xf7, 0x65, 0x1f,
-            0x8d, 0x2d, 0x63, 0x7e, 0x02, 0x0a, 0xea, 0x86, 0xdf, 0xad, 0x80, 0xd3, 0x06, 0xcd,
-            0x4f, 0x48, 0xcf, 0xcc, 0x62,
-        ];
-        const PROOF_A: [u8; 64] = [
-            0xc6, 0x53, 0xb7, 0x1f, 0x94, 0x68, 0x18, 0xa9, 0x5b, 0xdc, 0x39, 0xf0, 0x91, 0x84,
-            0x45, 0xbc, 0x90, 0x3a, 0x08, 0x76, 0xb7, 0x38, 0x06, 0x0e, 0x9e, 0x5d, 0xb1, 0xdc,
-            0xec, 0x30, 0xab, 0xdf, 0x54, 0xe0, 0xb5, 0xf1, 0x78, 0x57, 0x3f, 0x51, 0x19, 0xde,
-            0x71, 0xaa, 0x63, 0xad, 0x19, 0xb4, 0x49, 0xe3, 0xbc, 0xb6, 0x54, 0x63, 0x93, 0x6c,
-            0x8b, 0xae, 0xea, 0x4d, 0x91, 0x73, 0x92, 0xb9,
-        ];
-        const SCAN_B: [u8; 33] = [
-            0x03, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
-            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
-            0x5b, 0x16, 0xf8, 0x17, 0x98,
-        ];
-
-        let mut bytes = alloc::vec![
-            // Key-length | type 0x00 | value-length | unsigned transaction.
-            0x01, 0x00, 0x0a,
-        ];
-        bytes.extend_from_slice(&MINIMAL_UNSIGNED_TX);
-        // ECDH share pair: key-length 34 | type 0x07 | scan key | value-length 33 | share.
-        bytes.extend_from_slice(&[0x22, consts::PSBT_GLOBAL_SP_ECDH_SHARE as u8]);
-        bytes.extend_from_slice(&SCAN_A);
-        bytes.push(0x21);
-        bytes.extend_from_slice(&SHARE_A);
-        // DLEQ proof pair keyed by a different scan key: type 0x08, value-length 64.
-        bytes.extend_from_slice(&[0x22, consts::PSBT_GLOBAL_SP_DLEQ as u8]);
-        bytes.extend_from_slice(&SCAN_B);
-        bytes.push(0x40);
-        bytes.extend_from_slice(&PROOF_A);
-        bytes.push(crate::consts::PSBT_SEPARATOR);
-
-        let mut dec = GlobalMapDecoder::default();
-        let err = dec
-            .push_bytes(&mut bytes.as_slice())
-            .expect_err("decoding must reject an ECDH share without a matching proof");
-        assert!(matches!(err, GlobalDecodeError::SpFieldMismatch));
     }
 }

@@ -5,6 +5,10 @@
 - **BREAKING**: wrap `Preimage`, `Proprietary`, and `Unknown` byte buffers in
   domain specific newtypes for cleaner hex encoding definitions.
 
+- **BREAKING**: PSBTv0 no longer carries the BIP-375 fields. The v0 encoder
+  drops them and `PsbtV0::degraded` counts them. With `silent-payments` the v0
+  decoder rejects them with `KeyDecodeError::ExcludedKey`.
+
 ## [0.5.1] - 2026-12-17
 
 - `Signer::signing_set` no longer treats an authenticated P2TR input as
