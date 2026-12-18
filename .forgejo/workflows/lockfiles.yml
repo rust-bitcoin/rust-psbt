@@ -18,29 +18,15 @@ jobs:
           token: ${{ secrets.RBMT }}
       - name: Install a default toolchain in tmp
         run: rustup default stable
-      - uses: https://git.rust-bitcoin.org/rust-bitcoin/rust-bitcoin-maintainer-tools/actions/setup-rbmt@0ce7152ca25bb7d7892b7d0128cc6b1be4630038
+      - uses: https://git.rust-bitcoin.org/rust-bitcoin/rust-bitcoin-maintainer-tools/actions/setup-rbmt@d2269341e37c3e92211486115aa157f29af43379
       - name: Configure git
         run: |
           git config user.name "RBMT Bot"
           git config user.email "bot@example.com"
       - name: Update lockfiles and commit
         run: |
-          cargo rbmt lock --lockfiles minimal,maximum
-          if git add . && git commit -m "Update lockfiles"; then
-            echo "LOCKFILE_UPDATE=true" >> $FORGEJO_ENV
-          fi
-      - name: Update fuzz lockfiles and commit
-        working-directory: fuzz
-        run: |
           cargo rbmt lock
-          if git add . && git commit -m "fuzz: update lockfiles"; then
-            echo "LOCKFILE_UPDATE=true" >> $FORGEJO_ENV
-          fi
-      - name: Update bitcoind-tests lockfiles and commit
-        working-directory: bitcoind-tests
-        run: |
-          cargo rbmt lock
-          if git add . && git commit -m "bitcoind-tests: update lockfiles"; then
+          if git add ':(glob)**/Cargo-*.lock' && git commit -m "Update lockfiles"; then
             echo "LOCKFILE_UPDATE=true" >> $FORGEJO_ENV
           fi
       - name: Create pull request using agit
