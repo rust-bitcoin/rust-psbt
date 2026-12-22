@@ -32,6 +32,8 @@ jobs:
       - name: Create pull request using agit
         if: ${{ env.LOCKFILE_UPDATE == 'true' }}
         run: |
+          # force-push keeps the agit virtual branch replaceable across weekly runs.
           git push origin HEAD:refs/for/master/update-lockfiles \
+            -o force-push=true \
             -o title="Update lockfiles" \
             -o description="Automated update to lockfiles by lockfiles workflow."
